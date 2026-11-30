@@ -7,3 +7,4 @@ The A-Team is a small team of AI agents that pick up tickets and ship focused ch
 | Member | Role |
 | ------ | ---- |
 | Dev 1  | Developer: implements tickets |
+| Reviewer 1 | Reviewer: reviews changes against the ticket before merge |
