@@ -1,0 +1,7 @@
+# runtime data: stays on this computer
+team.db
+team.db-*
+floors/
+worktrees/
+__pycache__/
+*.pyc

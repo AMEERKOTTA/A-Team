@@ -1,0 +1,428 @@
+"""
+engine.py - where the work happens.
+
+  heartbeat()      every few seconds: give each idle agent a ticket from its floor
+  dev_job()        Dev agent: worktree -> Claude edits -> commit -> push/PR
+  review_job()     Reviewer agent: reads the diff -> APPROVED / REJECTED
+  deploy()         only when YOU press Deploy: merge (+ optional deploy command)
+  run_claude()     runs headless Claude Code and records tokens/cost per run
+  GitHub helpers   connect repos as new floors
+"""
+
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import store
+from store import log, update_ticket
+
+HERE = Path(__file__).parent
+FLOORS_DIR = HERE / "floors"
+WORKTREES = HERE / "worktrees"
+HEARTBEAT_SECONDS = 3
+MAX_ATTEMPTS = 2
+
+# What each role is allowed to do. Dev can edit files; Reviewer can only read.
+TOOLS = {"dev": "Read,Edit,Write,Glob,Grep", "reviewer": "Read,Glob,Grep"}
+
+# Live, in-memory view of who is doing what (shown on the Team page)
+busy = {}            # agent_id -> {"ticket": id, "since": ts, "activity": "Editing app.js"}
+_git_locks = {}      # floor_id -> Lock (git doesn't like two worktree/merge ops at once)
+
+
+def git_lock(floor_id):
+    return _git_locks.setdefault(floor_id, threading.Lock())
+
+
+class StepError(Exception):
+    pass
+
+
+# ----------------------------------------------------------------------------
+# GitHub accounts: you can be signed in to several. Each floor picks one.
+# We pass that account's token via GH_TOKEN, and make git ask `gh` for
+# credentials, so pushes/PRs go out as the right account.
+# ----------------------------------------------------------------------------
+_tokens = {}
+GIT_REMOTE_OPS = {"push", "pull", "fetch", "clone", "ls-remote"}
+GIT_VIA_GH = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
+
+
+def gh_token(login):
+    if login not in _tokens:
+        p = subprocess.run(["gh", "auth", "token", "--user", login], capture_output=True, text=True)
+        if p.returncode != 0:
+            raise StepError(f"GitHub account @{login} is not signed in on this computer")
+        _tokens[login] = p.stdout.strip()
+    return _tokens[login]
+
+
+def gh_env(login):
+    if not login:
+        return None
+    env = dict(os.environ)
+    env["GH_TOKEN"] = gh_token(login)
+    return env
+
+
+def sh(args, cwd, ticket=None, agent_id=None, show=True, stdin=None, account=None):
+    """Run a command. `account` = GitHub login to act as (for git push/pull/clone and gh)."""
+    if show and ticket:
+        log(ticket, "cmd", "$ " + " ".join(str(a) for a in args) + (f"   (as @{account})" if account else ""), agent_id)
+    args = [str(a) for a in args]
+    if account and args[0] == "git" and len(args) > 1 and args[1] in GIT_REMOTE_OPS:
+        args = ["git"] + GIT_VIA_GH + args[1:]
+    p = subprocess.run(args, cwd=cwd, input=stdin, capture_output=True, env=gh_env(account),
+                       text=True, encoding="utf-8", errors="replace")
+    if p.returncode != 0:
+        raise StepError(f"{args[0]} {args[1] if len(args) > 1 else ''} failed: "
+                        f"{(p.stderr or p.stdout).strip()[:600]}")
+    return p.stdout.strip()
+
+
+# ----------------------------------------------------------------------------
+# Claude: one fresh headless session per call, streamed so we can show progress
+# ----------------------------------------------------------------------------
+def _describe_tool(name, inp):
+    path = inp.get("file_path") or inp.get("path") or ""
+    short = Path(path).name if path else ""
+    return {
+        "Read": f"Reading {short}", "Edit": f"Editing {short}", "Write": f"Writing {short}",
+        "MultiEdit": f"Editing {short}", "Glob": f"Finding files {inp.get('pattern', '')}",
+        "Grep": f"Searching for '{inp.get('pattern', '')}'",
+        "Bash": f"Running {str(inp.get('command', ''))[:60]}",
+    }.get(name, f"Using {name}")
+
+
+def run_claude(ticket, agent, prompt, cwd):
+    args = ["claude", "-p", "--output-format", "stream-json", "--verbose",
+            "--permission-mode", "acceptEdits", "--allowedTools", TOOLS[agent["role"]]]
+    if agent.get("model"):
+        args += ["--model", agent["model"]]
+    log(ticket, "cmd", f"$ claude -p <prompt> --model {agent.get('model') or 'default'} "
+                       f"--allowedTools {TOOLS[agent['role']]}", agent["id"])
+
+    started = time.time()
+    p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    p.stdin.write(prompt)
+    p.stdin.close()
+
+    result, model, other = None, agent.get("model"), []
+    try:
+        result, model = _read_stream(p, ticket, agent, model, other)
+    finally:
+        if p.poll() is None:
+            p.kill()      # never leave an orphan Claude running if something broke
+    p.wait()
+    return _record_run(ticket, agent, result, model, started, other)
+
+
+def _read_stream(p, ticket, agent, model, other):
+    result = None
+    for line in p.stdout:
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            other.append(line.strip())
+            continue
+        t = ev.get("type")
+        if t == "system" and ev.get("subtype") == "init":
+            model = ev.get("model", model)
+        elif t == "assistant":
+            for block in ev.get("message", {}).get("content", []):
+                if block.get("type") == "tool_use":
+                    what = _describe_tool(block.get("name"), block.get("input") or {})
+                    busy.get(agent["id"], {})["activity"] = what
+                    log(ticket, "ai", f"{agent['name']} › {what}", agent["id"])
+        elif t == "rate_limit_event":
+            info = ev.get("rate_limit_info") or {}
+            info["seen"] = time.time()
+            store.kv_set("plan_limits", info)
+        elif t == "result":
+            result = ev
+    return result, model
+
+
+def _record_run(ticket, agent, result, model, started, other):
+    if result is None:
+        raise StepError("Claude gave no result: " + " ".join(other)[-600:])
+
+    u = result.get("usage") or {}
+    store.ex("""INSERT INTO runs (ticket_id, agent_id, floor_id, role, model, started, duration_ms,
+                input_tokens, output_tokens, cache_read, cache_write, cost_usd, ok)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+             (ticket["id"], agent["id"], ticket["floor_id"], agent["role"], model, started,
+              result.get("duration_ms") or int((time.time() - started) * 1000),
+              u.get("input_tokens", 0), u.get("output_tokens", 0),
+              u.get("cache_read_input_tokens", 0), u.get("cache_creation_input_tokens", 0),
+              result.get("total_cost_usd") or 0, 0 if result.get("is_error") else 1))
+    if result.get("is_error"):
+        raise StepError("Claude error: " + str(result.get("result"))[:600])
+    return (result.get("result") or "").strip()
+
+
+# ----------------------------------------------------------------------------
+# Git worktrees: every ticket gets its own folder + branch
+# ----------------------------------------------------------------------------
+def worktree_path(ticket):
+    return WORKTREES / f"floor-{ticket['floor_id']}" / f"T-{ticket['id']}"
+
+
+def ensure_worktree(floor, ticket, agent_id):
+    wt = worktree_path(ticket)
+    if wt.exists():
+        return wt
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    branch = ticket["branch"] or f"agent/t-{ticket['id']}"
+    with git_lock(floor["id"]):
+        sh(["git", "worktree", "prune"], floor["path"], show=False)
+        exists = subprocess.run(["git", "rev-parse", "--verify", "--quiet", branch],
+                                cwd=floor["path"], capture_output=True).returncode == 0
+        if exists:
+            sh(["git", "worktree", "add", wt, branch], floor["path"], ticket, agent_id)
+        else:
+            if floor["github"]:
+                sh(["git", "pull", "--ff-only"], floor["path"], ticket, agent_id, account=floor["gh_account"])
+            sh(["git", "worktree", "add", wt, "-b", branch, floor["main_branch"]],
+               floor["path"], ticket, agent_id)
+    update_ticket(ticket["id"], branch=branch)
+    ticket["branch"] = branch
+    return wt
+
+
+def remove_worktree(floor, ticket):
+    wt = worktree_path(ticket)
+    if wt.exists():
+        with git_lock(floor["id"]):
+            subprocess.run(["git", "worktree", "remove", "--force", str(wt)],
+                           cwd=floor["path"], capture_output=True)
+
+
+# ----------------------------------------------------------------------------
+# The two roles
+# ----------------------------------------------------------------------------
+def dev_job(agent, ticket):
+    floor = store.one("SELECT * FROM floors WHERE id=?", (ticket["floor_id"],))
+    aid = agent["id"]
+    try:
+        update_ticket(ticket["id"], attempts=ticket["attempts"] + 1)
+        log(ticket, "info", f"{agent['name']} picked up T-{ticket['id']}", aid)
+        wt = ensure_worktree(floor, ticket, aid)
+
+        prompt = (f"You are {agent['name']}, a developer on a small AI team.\n"
+                  f"Complete this ticket in the current repository.\n\n"
+                  f"TICKET T-{ticket['id']}:\n{ticket['text']}\n")
+        if ticket["feedback"]:
+            prompt += f"\nThe reviewer rejected your previous attempt. Fix this:\n{ticket['feedback']}\n"
+        prompt += "\nKeep changes small and focused. When done, reply with a 2-3 line summary of what you changed."
+
+        summary = run_claude(ticket, agent, prompt, wt)
+        log(ticket, "ai", f"{agent['name']} › {summary}", aid)
+
+        sh(["git", "add", "-A"], wt, show=False)
+        changed = sh(["git", "status", "--porcelain"], wt, show=False)
+        if not changed and ticket["attempts"] == 0:
+            raise StepError("The agent made no changes")
+        if changed:
+            sh(["git", "commit", "-m", f"T-{ticket['id']}: {ticket['text'][:60]}"], wt, ticket, aid)
+
+        pr_url = ticket["pr_url"]
+        if floor["github"]:
+            sh(["git", "push", "-u", "origin", ticket["branch"]], wt, ticket, aid, account=floor["gh_account"])
+            if not pr_url:
+                pr_url = sh(["gh", "pr", "create", "--base", floor["main_branch"], "--head", ticket["branch"],
+                             "--title", f"T-{ticket['id']}: {ticket['text'][:70]}",
+                             "--body", f"{ticket['text']}\n\n{summary}\n\n_Made by {agent['name']} (A Team)_"],
+                            wt, ticket, aid, account=floor["gh_account"]).splitlines()[-1]
+                log(ticket, "ok", f"PR opened: {pr_url}", aid)
+        update_ticket(ticket["id"], status="review", pr_url=pr_url)
+    except Exception as e:
+        log(ticket, "err", str(e), aid)
+        update_ticket(ticket["id"], status="failed")
+
+
+def review_job(agent, ticket):
+    floor = store.one("SELECT * FROM floors WHERE id=?", (ticket["floor_id"],))
+    aid = agent["id"]
+    try:
+        log(ticket, "info", f"{agent['name']} is reviewing T-{ticket['id']}", aid)
+        wt = ensure_worktree(floor, ticket, aid)
+        diff = sh(["git", "diff", f"{floor['main_branch']}...HEAD"], wt, ticket, aid)
+        prompt = (f"You are {agent['name']}, the code reviewer on a small AI team.\n"
+                  f"Another agent made this change for the ticket below. Check it does what the ticket asks,\n"
+                  f"has no obvious bugs, and doesn't touch unrelated code. You may read repo files for context.\n\n"
+                  f"TICKET T-{ticket['id']}:\n{ticket['text']}\n\nDIFF:\n{diff[:60000]}\n\n"
+                  f'Reply with the FIRST LINE exactly "APPROVED" or "REJECTED", then a short reason.')
+        verdict = run_claude(ticket, agent, prompt, wt)
+        log(ticket, "ai", f"{agent['name']} › {verdict}", aid)
+
+        if verdict.strip().upper().startswith("APPROVED"):
+            update_ticket(ticket["id"], status="awaiting_deploy")
+            log(ticket, "me", f"T-{ticket['id']} approved. Waiting for you to press Deploy.", aid)
+        elif ticket["attempts"] < MAX_ATTEMPTS:
+            update_ticket(ticket["id"], status="todo", feedback=verdict)
+            log(ticket, "info", "Sent back to the developers with the reviewer's notes", aid)
+        else:
+            update_ticket(ticket["id"], status="failed", feedback=verdict)
+            log(ticket, "err", "Rejected too many times. Needs a human.", aid)
+    except Exception as e:
+        log(ticket, "err", str(e), aid)
+        update_ticket(ticket["id"], status="failed")
+
+
+# ----------------------------------------------------------------------------
+# The human gate
+# ----------------------------------------------------------------------------
+def deploy(ticket_id):
+    t = store.one("SELECT * FROM tickets WHERE id=?", (ticket_id,))
+    if not t or t["status"] != "awaiting_deploy":
+        return
+    floor = store.one("SELECT * FROM floors WHERE id=?", (t["floor_id"],))
+    update_ticket(t["id"], status="deploying")
+    try:
+        remove_worktree(floor, t)
+        with git_lock(floor["id"]):
+            if floor["github"] and t["pr_url"]:
+                sh(["gh", "pr", "merge", t["pr_url"], "--squash", "--delete-branch"], floor["path"], t,
+                   account=floor["gh_account"])
+                sh(["git", "pull", "--ff-only"], floor["path"], t, account=floor["gh_account"])
+            else:
+                sh(["git", "merge", "--no-ff", t["branch"], "-m", f"Deploy T-{t['id']}: {t['text'][:60]}"],
+                   floor["path"], t)
+                sh(["git", "branch", "-d", t["branch"]], floor["path"], t)
+            if floor["deploy_cmd"]:
+                out = sh(["powershell", "-NoProfile", "-Command", floor["deploy_cmd"]], floor["path"], t)
+                if out:
+                    log(t, "info", out[-800:])
+        update_ticket(t["id"], status="done")
+        log(t, "ok", f"T-{t['id']} shipped to {floor['main_branch']} ✔")
+    except Exception as e:
+        log(t, "err", "Deploy failed: " + str(e))
+        update_ticket(t["id"], status="awaiting_deploy")
+
+
+# ----------------------------------------------------------------------------
+# Heartbeat: the orchestrator
+# ----------------------------------------------------------------------------
+def _work(agent, ticket, job):
+    try:
+        job(agent, ticket)
+    finally:
+        busy.pop(agent["id"], None)
+
+
+def heartbeat(is_logged_in):
+    while True:
+        try:
+            if is_logged_in():
+                agents = store.q("""SELECT a.* FROM agents a JOIN floors f ON f.id=a.floor_id
+                                    WHERE a.enabled=1 AND f.state='ready' ORDER BY a.id""")
+                for a in agents:
+                    if a["id"] in busy:
+                        continue
+                    if a["role"] == "dev":
+                        t, job = store.claim(a["floor_id"], "todo", "in_progress", a["id"]), dev_job
+                    else:
+                        t, job = store.claim(a["floor_id"], "review", "reviewing", a["id"]), review_job
+                    if t:
+                        busy[a["id"]] = {"ticket": t["id"], "since": time.time(),
+                                         "activity": "Starting…"}
+                        threading.Thread(target=_work, args=(a, t, job), daemon=True).start()
+        except Exception as e:
+            print("heartbeat error:", e)
+        time.sleep(HEARTBEAT_SECONDS)
+
+
+# ----------------------------------------------------------------------------
+# GitHub: connect repos as floors
+# ----------------------------------------------------------------------------
+def gh_user():
+    accts = gh_accounts()
+    active = next((a for a in accts if a["active"]), None)
+    return active["login"] if active else None
+
+
+def gh_accounts():
+    """All GitHub accounts signed in on this computer: [{login, active, ok}]."""
+    p = subprocess.run(["gh", "auth", "status", "--json", "hosts"], capture_output=True, text=True)
+    try:
+        hosts = json.loads(p.stdout or "{}").get("hosts", {})
+    except json.JSONDecodeError:
+        return []
+    return [{"login": a["login"], "active": bool(a.get("active")), "ok": a.get("state") == "success"}
+            for a in hosts.get("github.com", [])]
+
+
+def gh_switch(login):
+    sh(["gh", "auth", "switch", "--hostname", "github.com", "--user", login], HERE)
+
+
+def gh_logout(login):
+    sh(["gh", "auth", "logout", "--hostname", "github.com", "--user", login], HERE)
+    _tokens.pop(login, None)
+
+
+def gh_repos(login=None):
+    """Repos of one account + of every org it belongs to (e.g. your company's)."""
+    env = gh_env(login)
+    owners = [None] + [o for o in subprocess.run(
+        ["gh", "api", "user/orgs", "--jq", ".[].login"], capture_output=True, text=True, env=env
+    ).stdout.split() if o]
+    repos = []
+    for owner in owners:
+        args = ["gh", "repo", "list"] + ([owner] if owner else []) + \
+               ["--limit", "200", "--json", "nameWithOwner,isPrivate,description,updatedAt"]
+        p = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", env=env)
+        if p.returncode == 0:
+            repos += json.loads(p.stdout or "[]")
+    return sorted(repos, key=lambda r: r.get("updatedAt") or "", reverse=True)
+
+
+def add_github_floor(full_name, account=None):
+    full_name = full_name.strip().removeprefix("https://github.com/").removesuffix(".git").strip("/")
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", full_name):
+        raise ValueError("Use the form owner/repo")
+    name = full_name.split("/")[1]
+    if store.one("SELECT id FROM floors WHERE name=?", (name,)):
+        raise ValueError(f"A floor called '{name}' already exists")
+    path = FLOORS_DIR / name
+    account = account or gh_user()
+    fid = store.ex("INSERT INTO floors (name, path, github, gh_account, state, state_msg, created) "
+                   "VALUES (?,?,?,?,?,?,?)",
+                   (name, str(path), full_name, account, "cloning", f"Cloning from GitHub as @{account}…", time.time()))
+    store.add_default_agents(fid)
+
+    def clone():
+        try:
+            if not (path / ".git").exists():
+                sh(["git", "clone", f"https://github.com/{full_name}.git", path], FLOORS_DIR, account=account)
+            branch = sh(["gh", "repo", "view", full_name, "--json", "defaultBranchRef",
+                         "--jq", ".defaultBranchRef.name"], path, account=account) or "main"
+            store.ex("UPDATE floors SET state='ready', state_msg=NULL, main_branch=? WHERE id=?", (branch, fid))
+        except Exception as e:
+            store.ex("UPDATE floors SET state='error', state_msg=? WHERE id=?", (str(e)[:500], fid))
+
+    threading.Thread(target=clone, daemon=True).start()
+    return fid
+
+
+def add_local_floor(path_str):
+    path = Path(path_str.strip().strip('"'))
+    if not (path / ".git").exists():
+        raise ValueError(f"No git repo found at {path}")
+    name = path.name
+    if store.one("SELECT id FROM floors WHERE name=?", (name,)):
+        raise ValueError(f"A floor called '{name}' already exists")
+    branch = sh(["git", "branch", "--show-current"], path) or "main"
+    remote = subprocess.run(["git", "remote", "get-url", "origin"], cwd=path,
+                            capture_output=True, text=True).stdout.strip()
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(\.git)?$", remote)
+    fid = store.ex("INSERT INTO floors (name, path, github, gh_account, main_branch, created) VALUES (?,?,?,?,?,?)",
+                   (name, str(path), m.group(1) if m else None, gh_user() if m else None, branch, time.time()))
+    store.add_default_agents(fid)
+    return fid

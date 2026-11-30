@@ -1,0 +1,167 @@
+"""
+store.py - the team's memory (a SQLite database).
+
+Tables:
+  floors   one row per project / git repo
+  agents   who works on which floor, with what role and model
+  tickets  the work queue (this is the "memory", not a chat window)
+  runs     one row per Claude call: tokens, cost, duration -> the Usage page
+  logs     what you see in the live log
+  kv       small key/value settings (e.g. latest plan-limit info)
+"""
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).parent
+DB_PATH = HERE / "team.db"
+_lock = threading.RLock()
+_conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
+_conn.row_factory = sqlite3.Row
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS floors (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE,
+    path        TEXT NOT NULL,          -- local folder of the git repo
+    github      TEXT,                   -- "owner/repo" if connected to GitHub (enables real PRs)
+    main_branch TEXT NOT NULL DEFAULT 'main',
+    deploy_cmd  TEXT,                   -- optional command run after merge, e.g. "npm run deploy"
+    state       TEXT NOT NULL DEFAULT 'ready',   -- cloning | ready | error
+    state_msg   TEXT,
+    created     REAL
+);
+CREATE TABLE IF NOT EXISTS agents (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    name      TEXT NOT NULL,
+    role      TEXT NOT NULL,            -- dev | reviewer
+    floor_id  INTEGER NOT NULL,
+    model     TEXT,                     -- sonnet | opus | haiku | NULL = CLI default
+    enabled   INTEGER NOT NULL DEFAULT 1,
+    created   REAL
+);
+CREATE TABLE IF NOT EXISTS tickets (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    floor_id  INTEGER NOT NULL,
+    text      TEXT NOT NULL,
+    status    TEXT NOT NULL DEFAULT 'todo',
+              -- todo | in_progress | review | reviewing | awaiting_deploy | deploying | done | failed
+    branch    TEXT,
+    pr_url    TEXT,
+    attempts  INTEGER NOT NULL DEFAULT 0,
+    feedback  TEXT,
+    agent_id  INTEGER,                  -- agent currently/last working on it
+    created   REAL,
+    updated   REAL
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id     INTEGER, agent_id INTEGER, floor_id INTEGER,
+    role          TEXT, model TEXT,
+    started       REAL, duration_ms INTEGER,
+    input_tokens  INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
+    cache_read    INTEGER DEFAULT 0, cache_write   INTEGER DEFAULT 0,
+    cost_usd      REAL DEFAULT 0,
+    ok            INTEGER
+);
+CREATE TABLE IF NOT EXISTS logs (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id INTEGER, floor_id INTEGER, agent_id INTEGER,
+    ts        REAL, kind TEXT, text TEXT
+);
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+"""
+
+
+def q(sql, args=()):
+    with _lock:
+        return [dict(r) for r in _conn.execute(sql, args).fetchall()]
+
+
+def one(sql, args=()):
+    rows = q(sql, args)
+    return rows[0] if rows else None
+
+
+def ex(sql, args=()):
+    with _lock:
+        return _conn.execute(sql, args).lastrowid
+
+
+def init():
+    with _lock:
+        _conn.executescript(SCHEMA)
+        # migrations for databases created by older versions
+        cols = [r[1] for r in _conn.execute("PRAGMA table_info(floors)")]
+        if "gh_account" not in cols:   # which GitHub account this floor uses
+            _conn.execute("ALTER TABLE floors ADD COLUMN gh_account TEXT")
+    if not kv_get("seeded"):           # only ever seed a brand-new database
+        if not q("SELECT id FROM floors"):
+            seed()
+        kv_set("seeded", True)
+    # anything interrupted by a restart goes back to the queue
+    ex("UPDATE tickets SET status='todo' WHERE status='in_progress'")
+    ex("UPDATE tickets SET status='review' WHERE status='reviewing'")
+    ex("UPDATE tickets SET status='awaiting_deploy' WHERE status='deploying'")
+
+
+def seed():
+    """First run: one practice floor with a Dev and a Reviewer."""
+    now = time.time()
+    fid = ex("INSERT INTO floors (name, path, main_branch, created) VALUES (?,?,?,?)",
+             ("sandbox-repo", str(HERE / "floors" / "sandbox-repo"), "main", now))
+    add_default_agents(fid)
+    # Bring over T-2 from v0 (its branch still exists) so it can be reviewed + deployed
+    ex("INSERT INTO tickets (id, floor_id, text, status, branch, attempts, created, updated) "
+       "VALUES (2, ?, 'create a calorie calculator', 'review', 'agent/t-2', 1, ?, ?)", (fid, now, now))
+
+
+def add_default_agents(floor_id):
+    now = time.time()
+    ex("INSERT INTO agents (name, role, floor_id, created) VALUES ('Dev 1', 'dev', ?, ?)", (floor_id, now))
+    ex("INSERT INTO agents (name, role, floor_id, created) VALUES ('Reviewer 1', 'reviewer', ?, ?)", (floor_id, now))
+
+
+def log(ticket, kind, text, agent_id=None):
+    """ticket: a ticket dict (or None for floor-less messages)."""
+    tid = ticket["id"] if ticket else None
+    fid = ticket["floor_id"] if ticket else None
+    try:
+        print(f"[T-{tid}] {text}")
+    except Exception:
+        pass   # never let console printing break an agent
+    ex("INSERT INTO logs (ticket_id, floor_id, agent_id, ts, kind, text) VALUES (?,?,?,?,?,?)",
+       (tid, fid, agent_id, time.time(), kind, text))
+
+
+def update_ticket(tid, **fields):
+    fields["updated"] = time.time()
+    sets = ", ".join(f"{k}=?" for k in fields)
+    ex(f"UPDATE tickets SET {sets} WHERE id=?", (*fields.values(), tid))
+
+
+def claim(floor_id, from_status, to_status, agent_id):
+    """Atomically take the oldest ticket in `from_status` so two agents never grab the same one."""
+    with _lock:
+        row = _conn.execute(
+            "SELECT * FROM tickets WHERE floor_id=? AND status=? ORDER BY id LIMIT 1",
+            (floor_id, from_status)).fetchone()
+        if not row:
+            return None
+        _conn.execute("UPDATE tickets SET status=?, agent_id=?, updated=? WHERE id=?",
+                      (to_status, agent_id, time.time(), row["id"]))
+        t = dict(row)
+        t["status"], t["agent_id"] = to_status, agent_id
+        return t
+
+
+def kv_set(key, value):
+    ex("INSERT OR REPLACE INTO kv (key, value) VALUES (?,?)", (key, json.dumps(value)))
+
+
+def kv_get(key, default=None):
+    r = one("SELECT value FROM kv WHERE key=?", (key,))
+    return json.loads(r["value"]) if r else default

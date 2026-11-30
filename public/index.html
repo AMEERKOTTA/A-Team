@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A Team</title>
+<script>
+  // apply theme before paint (no flash)
+  (() => { const t = localStorage.getItem('theme') || 'system';
+    const dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'; })();
+</script>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <!-- ============ SIDEBAR ============ -->
+  <aside class="sidebar">
+    <div class="brand"><div class="logo">A</div><div><b>A Team</b><small>your AI dev team</small></div></div>
+
+    <nav class="nav">
+      <button class="nav-item" data-view="board">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="10" rx="1.5"/><rect x="17" y="4" width="4" height="13" rx="1.5"/></svg>
+        Board <span class="count" id="nav-deploy" hidden></span></button>
+      <button class="nav-item" data-view="team">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><circle cx="17" cy="9" r="2.5"/><path d="M17 14c2.4 0 4 1.6 4.5 4.5"/></svg>
+        Team <span class="count" id="nav-working" hidden></span></button>
+      <button class="nav-item" data-view="usage">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+        Usage</button>
+      <button class="nav-item" data-view="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        Settings</button>
+    </nav>
+
+    <div>
+      <div class="side-label">Floors <button class="icon-btn" id="add-floor-side" title="Add a floor (project)">+</button></div>
+      <div class="floors" id="floor-list"></div>
+    </div>
+
+    <div class="side-footer">
+      <div class="acct" id="acct-claude" title="Claude account the agents run as"><span class="status-dot off"></span><span class="lbl">Claude</span><span class="val">…</span></div>
+      <div class="acct" id="acct-github" title="GitHub account used for repos and PRs"><span class="status-dot off"></span><span class="lbl">GitHub</span><span class="val">…</span></div>
+      <div class="seg" id="theme-seg">
+        <button data-t="light">☀ Light</button><button data-t="system">◐ Auto</button><button data-t="dark">☾ Dark</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ============ CONTENT ============ -->
+  <div class="content">
+    <header class="topbar">
+      <div>
+        <h1 id="page-title">Board</h1>
+        <div class="sub" id="page-sub"></div>
+      </div>
+      <div class="spacer"></div>
+      <div class="meters" id="top-meters"></div>
+    </header>
+
+    <!-- BOARD -->
+    <section class="view" id="view-board">
+      <div id="board-banners"></div>
+      <div class="card composer">
+        <div class="avatar" style="background:linear-gradient(135deg,var(--accent),var(--accent-2))">You</div>
+        <textarea class="input" id="composer" rows="1" placeholder="What should the team build?"></textarea>
+        <div style="text-align:right">
+          <div class="hint">Ctrl + Enter</div>
+          <button class="btn primary" id="send">Send to team →</button>
+        </div>
+      </div>
+      <div class="board-wrap">
+        <div class="board" id="board"></div>
+        <div class="card logcard">
+          <div class="head"><span class="status-dot"></span>Live activity <span class="spacer" style="flex:1"></span><span class="faint small" id="log-floor"></span></div>
+          <div class="log" id="log"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TEAM -->
+    <section class="view" id="view-team">
+      <div class="stats" id="team-stats"></div>
+      <div id="team-floors"></div>
+      <div class="section-title"><h2>Hire an agent</h2><span class="muted small">Add more workers to a floor. More devs = more tickets in parallel.</span></div>
+      <div class="agents">
+        <div class="card hire card-pad">
+          <form id="hire-form">
+            <label class="f">Name<input class="input" name="name" placeholder="e.g. Dev 2" required></label>
+            <div class="row2">
+              <label class="f">Role
+                <select class="input" name="role">
+                  <option value="dev">👷 Developer: writes code</option>
+                  <option value="reviewer">🔍 Reviewer: checks code</option>
+                </select></label>
+              <label class="f">Model
+                <select class="input" name="model">
+                  <option value="">Default</option><option value="haiku">Haiku: fast, cheap</option>
+                  <option value="sonnet">Sonnet: balanced</option><option value="opus">Opus: smartest</option>
+                </select></label>
+            </div>
+            <label class="f">Floor<select class="input" name="floor_id" id="hire-floor"></select></label>
+            <button class="btn primary" type="submit">+ Hire agent</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- USAGE -->
+    <section class="view" id="view-usage">
+      <div class="stats" id="usage-stats"></div>
+      <div class="two" style="margin-top:14px">
+        <div class="card card-pad">
+          <h3>Claude plan limits</h3>
+          <div class="muted small" style="margin-bottom:16px">Your subscription's usage windows, updated after every agent run.</div>
+          <div id="plan-meters"></div>
+        </div>
+        <div class="card card-pad">
+          <h3>Where the tokens go</h3>
+          <div class="muted small">Cache reads are cheap re-reads of context Claude already saw.</div>
+          <div id="token-mix"></div>
+        </div>
+      </div>
+      <div class="card card-pad" style="margin-top:14px">
+        <h3>Tokens per day</h3>
+        <div class="muted small">Last 14 days, all floors</div>
+        <div id="day-chart"></div>
+      </div>
+      <div class="two" style="margin-top:14px">
+        <div class="card card-pad"><h3>By agent</h3><div id="by-agent"></div></div>
+        <div class="card card-pad"><h3>By floor</h3><div id="by-floor"></div>
+          <h3 style="margin-top:20px">By model</h3><div id="by-model"></div></div>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section class="view" id="view-settings">
+      <div class="section-title"><h2>Accounts</h2></div>
+      <div class="two" id="accounts"></div>
+
+      <div class="section-title"><h2>Floors</h2><span class="muted small">Each floor is one project (git repo) with its own agents.</span></div>
+      <div class="card" id="floor-settings"></div>
+
+      <div class="section-title" id="add-floor"><h2>Add a floor</h2></div>
+      <div class="card card-pad">
+        <div class="tabs" id="add-tabs"><button data-tab="gh" class="on">From GitHub</button><button data-tab="local">Local folder</button></div>
+        <div id="tab-gh">
+          <div class="muted small">Pick a repo. A Team clones it into <code>a-team/floors/</code>, adds a Dev + Reviewer, and opens real Pull Requests.</div>
+          <div style="display:flex;gap:8px;margin-top:12px">
+            <select class="input" id="repo-account" title="GitHub account to use for this floor" style="width:200px;flex:none"></select>
+            <input class="input" id="repo-filter" placeholder="Search your repos, or type owner/repo">
+            <button class="btn primary" id="repo-add-typed">Add</button>
+          </div>
+          <div class="repo-list" id="repo-list"><div class="empty">Loading your GitHub repos…</div></div>
+        </div>
+        <div id="tab-local" hidden>
+          <div class="muted small">A folder on this computer that is already a git repo. If its origin is on GitHub, PRs are used automatically.</div>
+          <div style="display:flex;gap:8px;margin-top:12px">
+            <input class="input" id="local-path" placeholder="C:\path\to\repo">
+            <button class="btn primary" id="local-add">Add floor</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-title"><h2>Appearance</h2></div>
+      <div class="card card-pad" style="max-width:420px">
+        <div class="seg" id="theme-seg-2"><button data-t="light">☀ Light</button><button data-t="system">◐ Auto</button><button data-t="dark">☾ Dark</button></div>
+      </div>
+    </section>
+  </div>
+</div>
+<div class="toasts" id="toasts"></div>
+<script src="/app.js"></script>
+</body>
+</html>
