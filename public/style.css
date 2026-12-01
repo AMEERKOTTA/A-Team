@@ -159,6 +159,12 @@ body[data-view="ask"] .fab, body[data-view="ask"] .composer-pop { display: none;
 .pv-diff .d { background: color-mix(in srgb, var(--red) 12%, transparent); }
 .pv-diff .h { color: var(--blue); }
 .pv-diff .f { font-weight: 700; color: var(--muted); }
+.pv-shot { margin: 8px 0 12px; }
+.pv-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 4px; }
+.pv-pair figure { margin: 0; }
+.pv-pair img { display: block; width: 100%; min-height: 60px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); }
+.pv-pair figcaption { font-size: 11px; color: var(--muted); text-align: center; margin-top: 4px; }
+.pv-none { display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 10; border: 1px dashed var(--border); border-radius: 10px; color: var(--faint); font-size: 12px; }
 .timeline { max-height: 360px; overflow: auto; margin-top: 10px; }
 .tl-day { margin-bottom: 12px; }
 .tl-date { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 6px; }
