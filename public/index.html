@@ -65,21 +65,26 @@
     <!-- BOARD -->
     <section class="view" id="view-board">
       <div id="board-banners"></div>
-      <div class="card composer">
-        <div class="avatar" style="background:linear-gradient(135deg,var(--accent),var(--accent-2))">You</div>
-        <textarea class="input" id="composer" rows="1" placeholder="What should the team build?"></textarea>
-        <div style="text-align:right">
-          <div class="seg mode-seg" id="mode-seg" title="Task: agents change code and open a PR. Ask: an agent just answers, nothing is changed.">
-            <button data-mode="task" class="on">🛠 Task</button><button data-mode="ask">💬 Ask</button></div>
-          <div class="hint">Ctrl + Enter</div>
-          <button class="btn primary" id="send">Send to team →</button>
-        </div>
-      </div>
       <div class="board-wrap">
         <div class="board" id="board"></div>
         <div class="card logcard">
           <div class="head"><span class="status-dot"></span>Live activity <span class="spacer" style="flex:1"></span><span class="faint small" id="log-floor"></span></div>
           <div class="log" id="log"></div>
+        </div>
+      </div>
+
+      <div class="section-title"><h2>Project timeline</h2><span class="muted small">What the team shipped, from the tickets marked done.</span></div>
+      <div class="stats" id="snapshot"></div>
+      <div class="two" style="margin-top:14px">
+        <div class="card card-pad"><h3>Shipped</h3><div class="timeline" id="timeline"></div></div>
+        <div class="card card-pad">
+          <h3>Later</h3>
+          <div class="muted small">Future requirements. Parked here, agents won't touch them until you move one to Todo.</div>
+          <div style="display:flex;gap:8px;margin:12px 0">
+            <input class="input" id="later-box" placeholder="Add an idea for later…">
+            <button class="btn" id="later-add">+ Add</button>
+          </div>
+          <div id="later-list"></div>
         </div>
       </div>
     </section>
@@ -193,6 +198,16 @@
       </div>
     </section>
   </div>
+</div>
+<!-- floating composer: give the team a task / ask / park for later -->
+<button class="fab" id="fab" title="Give the team a task (N)">✎ New task</button>
+<div class="card composer-pop" id="composer-pop" hidden>
+  <div class="pop-head"><b>Talk to the team</b><span class="faint small" id="pop-floor"></span>
+    <button class="icon-btn" id="pop-close" title="Close (Esc)">×</button></div>
+  <div class="seg mode-seg" id="mode-seg" title="Task: agents change code and open a PR. Ask: an agent just answers. Later: park it in the backlog.">
+    <button data-mode="task" class="on">🛠 Task</button><button data-mode="ask">💬 Ask</button><button data-mode="later">🗂 Later</button></div>
+  <textarea class="input" id="composer" rows="4" placeholder="What should the team build?"></textarea>
+  <div class="pop-foot"><span class="hint">Ctrl + Enter</span><button class="btn primary" id="send">Send to team →</button></div>
 </div>
 <div class="toasts" id="toasts"></div>
 <script src="/app.js"></script>

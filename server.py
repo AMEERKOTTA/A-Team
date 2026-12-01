@@ -87,7 +87,7 @@ def open_console(args):
 # ----------------------------------------------------------------------------
 def state(floor_id):
     floors = store.q("""SELECT f.*,
-        (SELECT COUNT(*) FROM tickets t WHERE t.floor_id=f.id AND t.status NOT IN ('done','answered')) AS open_tickets
+        (SELECT COUNT(*) FROM tickets t WHERE t.floor_id=f.id AND t.status NOT IN ('done','answered','backlog')) AS open_tickets
         FROM floors f ORDER BY f.id""")
     agents = store.q("""SELECT a.*, f.name AS floor_name,
         (SELECT COUNT(DISTINCT r.ticket_id) FROM runs r WHERE r.agent_id=a.id AND r.ok=1) AS tickets_worked,
@@ -201,12 +201,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not text:
                     raise ValueError("Write a task first")
                 now, kind = time.time(), ("ask" if d.get("kind") == "ask" else "task")
-                tid = store.ex("INSERT INTO tickets (floor_id, text, kind, created, updated) VALUES (?,?,?,?,?)",
-                               (int(d["floor_id"]), text, kind, now, now))
+                status = "backlog" if kind == "task" and d.get("later") else "todo"   # backlog = parked, agents ignore it
+                tid = store.ex("INSERT INTO tickets (floor_id, text, kind, status, created, updated) VALUES (?,?,?,?,?,?)",
+                               (int(d["floor_id"]), text, kind, status, now, now))
                 if kind == "ask":
                     store.ex("INSERT INTO messages (ticket_id, who, text, ts) VALUES (?,?,?,?)", (tid, "you", text, now))
                 store.log({"id": tid, "floor_id": int(d["floor_id"])}, "me",
-                          ("You asked: " if kind == "ask" else "You: ") + f'"{text}"')
+                          ("You asked: " if kind == "ask" else "Saved for later: " if status == "backlog" else "You: ") + f'"{text}"')
                 return {"id": tid}
             case ["api", "tickets", tid, "reply"]:          # follow-up question in an Ask thread
                 text = (d.get("text") or "").strip()
@@ -238,8 +239,10 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=engine.deploy, args=(int(tid),), daemon=True).start()
             case ["api", "tickets", tid, "retry"]:
                 store.ex("UPDATE tickets SET status='todo', attempts=0 WHERE id=? AND status='failed'", (int(tid),))
+            case ["api", "tickets", tid, "promote"]:        # backlog -> todo: the team picks it up
+                store.ex("UPDATE tickets SET status='todo', updated=? WHERE id=? AND status='backlog'", (time.time(), int(tid)))
             case ["api", "tickets", tid, "delete"]:
-                store.ex("DELETE FROM tickets WHERE id=? AND status IN ('todo','failed','done','answered')", (int(tid),))
+                store.ex("DELETE FROM tickets WHERE id=? AND status IN ('backlog','todo','failed','done','answered')", (int(tid),))
                 store.ex("DELETE FROM messages WHERE ticket_id=? AND ticket_id NOT IN (SELECT id FROM tickets)", (int(tid),))
             # --- agents ---
             case ["api", "agents"]:
