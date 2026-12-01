@@ -221,7 +221,7 @@ function renderBoard() {
   setHTML($('#board'), COLS.map(c => {
     const ts = S.tickets.filter(t => t.kind !== 'ask' && c.has.includes(t.status));
     return `<div class="col" style="--c:${c.color}"><div class="col-head"><span class="dot" style="background:${c.color}"></span>${c.title}<span class="n">${ts.length}</span></div>
-      ${ts.map(ticketCard).join('') || '<div class="empty">Nothing here</div>'}</div>`;
+      <div class="col-body">${ts.map(ticketCard).join('') || '<div class="empty">Nothing here</div>'}</div></div>`;
   }).join(''));
   $$('[data-deploy]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = 'Deploying…'; await api(`/api/tickets/${b.dataset.deploy}/deploy`, {}); });
   $$('[data-retry]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.retry}/retry`, {}).then(refresh));

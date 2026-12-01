@@ -151,7 +151,8 @@ body[data-view="ask"] .fab, body[data-view="ask"] .composer-pop { display: none;
 .later-item { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--border); font-size: 13px; }
 .board-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
 .board { display: grid; grid-template-columns: repeat(5, minmax(150px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 6px; }
-.col { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; min-height: 420px; }
+.col { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; min-height: 420px; display: flex; flex-direction: column; max-height: calc(100vh - 160px); }
+.col-body { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 3px 4px 0; }
 .col-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; padding: 2px 4px 10px; }
 .col-head .n { margin-left: auto; color: var(--faint); font-weight: 500; }
 .col-head .dot { width: 8px; height: 8px; border-radius: 50%; }
