@@ -96,11 +96,12 @@ function renderSidebar() {
   const busyFloors = new Set(S.agents.filter(a => a.busy).map(a => a.floor_id));
   setHTML($('#floor-list'), S.floors.map(f => `
     <button class="floor-item ${f.id === floorId ? 'active' : ''}" data-floor="${f.id}">
-      <span class="floor-dot ${f.state === 'error' ? 'err' : busyFloors.has(f.id) || f.state === 'cloning' ? 'busy' : ''}"></span>
+      <span class="ws-tile" style="background:${colorFor(f.name)}">${esc(f.name[0].toUpperCase())}
+        <span class="floor-dot ${f.state === 'error' ? 'err' : busyFloors.has(f.id) || f.state === 'cloning' ? 'busy' : ''}"></span></span>
       <span class="name">${esc(f.name)}</span>
       ${f.github ? '<span class="badge" title="Connected to GitHub">⎇</span>' : ''}
       ${f.open_tickets ? `<span class="badge">${f.open_tickets}</span>` : ''}
-    </button>`).join('') || '<div class="empty">No floors yet</div>');
+    </button>`).join('') || '<div class="empty">No workspaces yet</div>');
   $$('#floor-list [data-floor]').forEach(b => b.onclick = () => pickFloor(+b.dataset.floor));
 
   const c = S.claude || {}, g = S.github || {};
@@ -137,15 +138,16 @@ function renderTopbar() {
   const f = S.floors.find(x => x.id === floorId);
   const titles = { board: f ? f.name : 'Board', ask: f ? `Ask · ${f.name}` : 'Ask', team: 'Team', usage: 'Usage', settings: 'Settings' };
   $('#page-title').textContent = titles[view];
+  $('#page-eyebrow').textContent = f && (view === 'board' || view === 'ask') ? 'Workspace' : 'A Team';
   let sub = '';
   if (view === 'board' && f) {
     sub = `<span>⎇ ${esc(f.main_branch)}</span>` +
       (f.github ? `<a href="https://github.com/${esc(f.github)}" target="_blank">github.com/${esc(f.github)}</a>` : '<span class="pill">local only</span>') +
       `<span>${S.agents.filter(a => a.floor_id === f.id).length} agents</span>`;
   } else if (view === 'ask') sub = 'Questions are answered read-only: no branches, no PRs';
-  else if (view === 'team') sub = 'Who is on each floor and what they are doing right now';
+  else if (view === 'team') sub = 'Who is in each workspace and what they are doing right now';
   else if (view === 'usage') sub = 'Tokens, cost and plan limits across the whole team';
-  else if (view === 'settings') sub = 'Accounts, floors and appearance';
+  else if (view === 'settings') sub = 'Accounts, workspaces and appearance';
   setHTML($('#page-sub'), sub);
   setHTML($('#top-meters'), planMeters(S.plan, false));
 }
@@ -190,19 +192,19 @@ function renderBoard() {
   const f = S.floors.find(x => x.id === floorId);
   let banners = '';
   const fc = (S.claude_accounts || []).find(a => a.id === S.floor_claude);
-  if (fc && !fc.loggedIn) banners += `<div class="banner bad">⏸ Agents on this floor are paused: Claude account "${esc(fc.label)}" is not signed in.<button class="btn sm" onclick="go('settings')">Open Settings</button></div>`;
+  if (fc && !fc.loggedIn) banners += `<div class="banner bad">⏸ Agents in this workspace are paused: Claude account "${esc(fc.label)}" is not signed in.<button class="btn sm" onclick="go('settings')">Open Settings</button></div>`;
   if (f?.state === 'cloning') banners += `<div class="banner warn">⏳ ${esc(f.state_msg || 'Cloning…')}</div>`;
   if (f?.state === 'error') banners += `<div class="banner bad">⚠ ${esc(f.state_msg)}</div>`;
   if (f && !S.agents.some(a => a.floor_id === f.id && a.enabled && a.role === 'dev'))
-    banners += `<div class="banner warn">No active developer on this floor. Tickets will wait.<button class="btn sm" onclick="go('team')">Hire one</button></div>`;
+    banners += `<div class="banner warn">No active developer in this workspace. Tickets will wait.<button class="btn sm" onclick="go('team')">Hire one</button></div>`;
   setHTML($('#board-banners'), banners);
-  $('#composer').placeholder = !f ? 'Add a floor first'
+  $('#composer').placeholder = !f ? 'Add a workspace first'
     : mode === 'ask' ? `Ask a question about ${f.name}. An agent answers, nothing gets changed`
     : `What should the team build on ${f.name}?`;
 
   setHTML($('#board'), COLS.map(c => {
     const ts = S.tickets.filter(t => t.kind !== 'ask' && c.has.includes(t.status));
-    return `<div class="col"><div class="col-head"><span class="dot" style="background:${c.color}"></span>${c.title}<span class="n">${ts.length}</span></div>
+    return `<div class="col" style="--c:${c.color}"><div class="col-head"><span class="dot" style="background:${c.color}"></span>${c.title}<span class="n">${ts.length}</span></div>
       ${ts.map(ticketCard).join('') || '<div class="empty">Nothing here</div>'}</div>`;
   }).join(''));
   $$('[data-deploy]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = 'Deploying…'; await api(`/api/tickets/${b.dataset.deploy}/deploy`, {}); });
@@ -229,7 +231,7 @@ async function send() {
   if (!text || !floorId) return;
   const r = await api('/api/tickets', { floor_id: floorId, text, kind: mode });
   box.value = ''; box.style.height = '';
-  if (mode === 'ask') { toast('Question sent. An agent is reading the floor.'); openThread(r.id); return; }
+  if (mode === 'ask') { toast('Question sent. An agent is reading the workspace.'); openThread(r.id); return; }
   toast('Ticket created. The team is on it.');
   refresh();
 }
@@ -317,16 +319,16 @@ function renderAsk() {
   const box = $('#ask-box'), btn = $('#ask-send');
 
   if (!t) {
-    setHTML($('#convo-head'), `<span class="t">New question</span><span class="faint small">read-only · nothing in ${esc(f?.name || 'the floor')} gets changed</span>`);
+    setHTML($('#convo-head'), `<span class="t">New question</span><span class="faint small">read-only · nothing in ${esc(f?.name || 'the workspace')} gets changed</span>`);
     const ex = ['How do we improve this project? Give me the top 5 ideas.', 'Explain how this codebase is structured, for a beginner.',
       'What are the biggest risks or bugs you can see?', 'What would it take to add a mobile-friendly view?'];
     setHTML($('#msgs'), `<div class="welcome"><div class="logo" style="margin:0 auto;width:44px;height:44px;font-size:22px">?</div>
       <h2>Ask the team anything</h2>
-      <div>An agent reads <b>${esc(f?.name || 'this floor')}</b> (and the web if needed) and answers. No code changes, no PR.
+      <div>An agent reads <b>${esc(f?.name || 'this workspace')}</b> (and the web if needed) and answers. No code changes, no PR.
         If it suggests work, you can turn it into tasks with one click.</div>
       <div class="examples">${ex.map(e => `<button data-ex="${esc(e)}">${esc(e)}</button>`).join('')}</div></div>`);
     $$('[data-ex]').forEach(b => b.onclick = () => { box.value = b.dataset.ex; box.focus(); });
-    box.disabled = btn.disabled = false; box.placeholder = 'Ask anything about this floor…'; btn.textContent = 'Ask →';
+    box.disabled = btn.disabled = false; box.placeholder = 'Ask anything about this workspace…'; btn.textContent = 'Ask →';
     return;
   }
 
@@ -422,7 +424,7 @@ function renderTeam() {
             <button class="btn sm" data-toggle="${a.id}">${a.enabled ? '⏸ Pause' : '▶ Resume'}</button>
             <button class="btn sm danger" data-remove="${a.id}" title="Remove agent">✕</button>
           </div></div>`;
-      }).join('') || '<div class="empty">No agents on this floor</div>'}</div>`;
+      }).join('') || '<div class="empty">No agents in this workspace</div>'}</div>`;
   }).join(''));
 
   $$('[data-toggle]').forEach(b => b.onclick = () => api(`/api/agents/${b.dataset.toggle}/toggle`, {}).then(refresh));
@@ -492,7 +494,7 @@ async function loadUsage() {
     ['Agent', r => `<div style="display:flex;gap:8px;align-items:center">${avatar(r.name, 'sm')}<div><b>${esc(r.name)}</b> <span class="faint small">${esc(r.floor)}</span>
         <div class="inbar" style="width:160px"><i style="width:${r.tokens / maxA * 100}%"></i></div></div></div>`],
     ['Runs', r => r.runs, 'num'], ['Tokens', r => fmtN(r.tokens), 'num'], ['Cost', r => fmt$(r.cost), 'num'], ['Avg', r => fmtDur(r.avg_ms), 'num']]));
-  setHTML($('#by-floor'), tbl(U.by_floor, [['Floor', r => `<b>${esc(r.name)}</b>`], ['Shipped', r => r.shipped, 'num'],
+  setHTML($('#by-floor'), tbl(U.by_floor, [['Workspace', r => `<b>${esc(r.name)}</b>`], ['Shipped', r => r.shipped, 'num'],
     ['Runs', r => r.runs, 'num'], ['Tokens', r => fmtN(r.tokens), 'num'], ['Cost', r => fmt$(r.cost), 'num']]));
   setHTML($('#by-account'), tbl(U.by_account || [], [['Account', r => `<b>${esc(r.label)}</b>`],
     ['Runs', r => r.runs, 'num'], ['Tokens', r => fmtN(r.tokens), 'num'], ['Cost', r => fmt$(r.cost), 'num']]));
@@ -508,7 +510,7 @@ function renderSettings() {
     <div class="card card-pad">
       <div style="display:flex;gap:14px;align-items:center;margin-bottom:10px">
         <div class="ico" style="width:42px;height:42px;border-radius:11px;display:grid;place-items:center;font-weight:800;font-size:18px;background:#d97757;color:#fff">✳</div>
-        <div style="flex:1"><h3>Claude accounts</h3><div class="muted small">Each floor's agents run as one of these (e.g. Pro for small things, Max for big projects).</div></div>
+        <div style="flex:1"><h3>Claude accounts</h3><div class="muted small">Each workspace's agents run as one of these (e.g. Pro for small things, Max for big projects).</div></div>
         <button class="btn primary sm" onclick="claudeAdd()">+ Add account</button></div>
       ${CA.map(a => {
         const lim = a.limits?.unifiedWindows || {}, w5 = lim.five_hour, w7 = lim.seven_day;
@@ -517,7 +519,7 @@ function renderSettings() {
           <div class="avatar" style="background:${a.loggedIn ? '#d97757' : 'var(--faint)'}">${esc(initials(a.label))}</div>
           <div class="grow"><b>${esc(a.label)}</b> ${a.plan ? `<span class="pill">${esc(a.plan)}</span>` : ''} ${a.default ? '<span class="pill ok">default</span>' : ''}
             ${a.loggedIn ? '' : '<span class="pill bad">not signed in</span>'}
-            <div class="faint small">${a.loggedIn ? esc(a.email || 'signed in') : 'Press Sign in to connect this account'} · ${uses ? 'used by ' + uses : 'no floors'}
+            <div class="faint small">${a.loggedIn ? esc(a.email || 'signed in') : 'Press Sign in to connect this account'} · ${uses ? 'used by ' + uses : 'no workspaces'}
               ${w5 ? ` · 5h ${Math.round(w5.utilization * 100)}%` : ''}${w7 ? ` · 7d ${Math.round(w7.utilization * 100)}%` : ''}</div></div>
           ${a.default ? '' : `<button class="btn sm" data-cadefault="${a.id}">Make default</button>`}
           ${a.loggedIn ? `<button class="btn sm" data-caout="${a.id}">Sign out</button>` : `<button class="btn primary sm" data-cain="${a.id}">Sign in</button>`}
@@ -528,19 +530,19 @@ function renderSettings() {
     <div class="card card-pad">
       <div style="display:flex;gap:14px;align-items:center;margin-bottom:10px">
         <div class="ico" style="width:42px;height:42px;border-radius:11px;display:grid;place-items:center;font-weight:800;font-size:18px;background:var(--text);color:var(--bg)">⎇</div>
-        <div style="flex:1"><h3>GitHub accounts</h3><div class="muted small">Each floor can use a different account (e.g. personal vs company).</div></div>
+        <div style="flex:1"><h3>GitHub accounts</h3><div class="muted small">Each workspace can use a different account (e.g. personal vs company).</div></div>
         <button class="btn primary sm" onclick="githubLogin()">+ Add account</button></div>
       ${(g.accounts || []).map(a => `<div class="gh-acct">
           <img src="https://github.com/${esc(a.login)}.png?size=60" alt="">
           <div class="grow"><b>@${esc(a.login)}</b> ${a.active ? '<span class="pill ok">default</span>' : ''} ${a.ok ? '' : '<span class="pill bad">needs sign-in</span>'}
-            <div class="faint small">${S.floors.filter(f => f.gh_account === a.login).map(f => esc(f.name)).join(', ') || 'no floors yet'}</div></div>
+            <div class="faint small">${S.floors.filter(f => f.gh_account === a.login).map(f => esc(f.name)).join(', ') || 'no workspaces yet'}</div></div>
           ${a.active ? '' : `<button class="btn sm" data-ghswitch="${esc(a.login)}">Make default</button>`}
           <button class="btn sm danger" data-ghout="${esc(a.login)}" title="Sign this account out of this computer">Remove</button>
         </div>`).join('') || '<div class="empty">No GitHub account connected yet</div>'}
     </div>`);
   $$('[data-cadefault]').forEach(b => b.onclick = () => api(`/api/claude/${b.dataset.cadefault}/default`, {}).then(() => { toast('Default Claude account changed'); refresh(); }));
   $$('[data-cain]').forEach(b => b.onclick = () => api(`/api/claude/${b.dataset.cain}/login`, {}).then(() => toast('Login window opened. Sign in to THIS account in your browser.')));
-  $$('[data-caout]').forEach(b => b.onclick = () => confirm('Sign this Claude account out? Floors using it pause until you sign in again.') &&
+  $$('[data-caout]').forEach(b => b.onclick = () => confirm('Sign this Claude account out? Workspaces using it pause until you sign in again.') &&
     api(`/api/claude/${b.dataset.caout}/logout`, {}).then(refresh));
   $$('[data-carm]').forEach(b => b.onclick = () => confirm('Remove this Claude account from A Team? Its saved login is deleted from this computer.') &&
     api(`/api/claude/${b.dataset.carm}/remove`, {}).then(() => { toast('Account removed'); refresh(); }));
@@ -559,11 +561,11 @@ function renderSettings() {
       <div style="display:flex;gap:8px;align-items:center"><b>${esc(f.name)}</b>
         ${f.github ? `<span class="pill ok">⎇ ${esc(f.github)}</span>` : '<span class="pill">local only, no PRs</span>'}
         <span class="pill">branch: ${esc(f.main_branch)}</span>
-        <select class="input" data-flclaude="${f.id}" title="Claude account this floor's agents run as" style="width:auto;padding:2px 8px;font-size:12px">
+        <select class="input" data-flclaude="${f.id}" title="Claude account this workspace's agents run as" style="width:auto;padding:2px 8px;font-size:12px">
           <option value="" ${!f.claude_account ? 'selected' : ''}>✳ default (${esc(CA.find(a => a.default)?.label || 'Main')})</option>
           ${CA.map(a => `<option value="${esc(a.id)}" ${a.id === f.claude_account ? 'selected' : ''}>✳ ${esc(a.label)}${a.plan ? ' · ' + esc(a.plan) : ''}</option>`).join('')}
         </select>
-        ${f.github ? `<select class="input" data-flacct="${f.id}" title="GitHub account this floor pushes and opens PRs as" style="width:auto;padding:2px 8px;font-size:12px">
+        ${f.github ? `<select class="input" data-flacct="${f.id}" title="GitHub account this workspace pushes and opens PRs as" style="width:auto;padding:2px 8px;font-size:12px">
           ${(g.accounts || []).map(a => `<option value="${esc(a.login)}" ${a.login === f.gh_account ? 'selected' : ''}>as @${esc(a.login)}</option>`).join('')}
           ${f.gh_account && !(g.accounts || []).some(a => a.login === f.gh_account) ? `<option selected>as @${esc(f.gh_account)} (signed out)</option>` : ''}
         </select>` : ''}
@@ -572,13 +574,13 @@ function renderSettings() {
       <div class="deploy"><input class="input" id="dc-${f.id}" placeholder="Optional deploy command after merge, e.g. npm run deploy" value="${esc(f.deploy_cmd || '')}">
         <button class="btn sm" data-savedc="${f.id}">Save</button></div>
     </div>
-    <div><button class="btn sm danger" data-rmfloor="${f.id}">Remove</button></div></div>`).join('') || '<div class="empty">No floors</div>');
+    <div><button class="btn sm danger" data-rmfloor="${f.id}">Remove</button></div></div>`).join('') || '<div class="empty">No workspaces</div>');
   $$('[data-flclaude]').forEach(s => s.onchange = () => api(`/api/floors/${s.dataset.flclaude}/settings`, { claude_account: s.value })
-    .then(() => { s.blur(); toast('Floor agents will use this Claude account'); refresh(); }));
+    .then(() => { s.blur(); toast('Workspace agents will use this Claude account'); refresh(); }));
   $$('[data-flacct]').forEach(s => s.onchange = () => api(`/api/floors/${s.dataset.flacct}/settings`, { gh_account: s.value })
-    .then(() => { s.blur(); toast('Floor will now use @' + s.value); refresh(); }));
+    .then(() => { s.blur(); toast('Workspace will now use @' + s.value); refresh(); }));
   $$('[data-savedc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.savedc}/settings`, { deploy_cmd: $('#dc-' + b.dataset.savedc).value }).then(() => toast('Saved')));
-  $$('[data-rmfloor]').forEach(b => b.onclick = () => confirm('Remove this floor, its agents and tickets from A Team? (The repo folder on disk is kept.)') && api(`/api/floors/${b.dataset.rmfloor}/remove`, {}).then(refresh));
+  $$('[data-rmfloor]').forEach(b => b.onclick = () => confirm('Remove this workspace, its agents and tickets from A Team? (The repo folder on disk is kept.)') && api(`/api/floors/${b.dataset.rmfloor}/remove`, {}).then(refresh));
 }
 
 const repoCache = {};          // account -> list of repos
@@ -604,7 +606,7 @@ function renderRepos() {
   const list = repos.filter(r => r.nameWithOwner.toLowerCase().includes(q)).slice(0, 60);
   setHTML(el, list.map(r => `<div class="repo"><div class="grow"><b>${esc(r.nameWithOwner)}</b> ${r.isPrivate ? '<span class="pill">private</span>' : ''}
       <div class="desc">${esc(r.description || '')}</div></div>
-      ${have.has(r.nameWithOwner) ? '<span class="pill ok">added</span>' : `<button class="btn sm" data-addrepo="${esc(r.nameWithOwner)}">+ Add floor</button>`}</div>`).join('')
+      ${have.has(r.nameWithOwner) ? '<span class="pill ok">added</span>' : `<button class="btn sm" data-addrepo="${esc(r.nameWithOwner)}">+ Add workspace</button>`}</div>`).join('')
     || '<div class="empty">No matching repos. Type owner/repo and press Add.</div>');
   $$('[data-addrepo]').forEach(b => b.onclick = () => addGithubFloor(b.dataset.addrepo));
 }
@@ -619,7 +621,7 @@ async function addGithubFloor(name) {
 }
 $('#local-add').onclick = async () => {
   const r = await api('/api/floors', { path: $('#local-path').value });
-  toast('Floor added'); $('#local-path').value = ''; await refresh(); pickFloor(r.id);
+  toast('Workspace added'); $('#local-path').value = ''; await refresh(); pickFloor(r.id);
 };
 $$('#add-tabs button').forEach(b => b.onclick = () => {
   $$('#add-tabs button').forEach(x => x.classList.toggle('on', x === b));

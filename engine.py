@@ -527,7 +527,7 @@ def add_github_floor(full_name, account=None):
         raise ValueError("Use the form owner/repo")
     name = full_name.split("/")[1]
     if store.one("SELECT id FROM floors WHERE name=?", (name,)):
-        raise ValueError(f"A floor called '{name}' already exists")
+        raise ValueError(f"A workspace called '{name}' already exists")
     path = FLOORS_DIR / name
     account = account or gh_user()
     fid = store.ex("INSERT INTO floors (name, path, github, gh_account, state, state_msg, created) "
@@ -555,7 +555,7 @@ def add_local_floor(path_str):
         raise ValueError(f"No git repo found at {path}")
     name = path.name
     if store.one("SELECT id FROM floors WHERE name=?", (name,)):
-        raise ValueError(f"A floor called '{name}' already exists")
+        raise ValueError(f"A workspace called '{name}' already exists")
     branch = sh(["git", "branch", "--show-current"], path) or "main"
     remote = subprocess.run(["git", "remote", "get-url", "origin"], cwd=path,
                             capture_output=True, text=True).stdout.strip()

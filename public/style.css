@@ -275,6 +275,42 @@ table.t .num { text-align: right; font-variant-numeric: tabular-nums; }
 .tasks-box .btn { margin-top: 8px; }
 @media (max-width: 900px) { .ask-wrap { grid-template-columns: 1fr; height: auto; } .threads { max-height: 220px; } .convo { height: 70vh; } }
 
+/* ---------- Layout refresh ---------- */
+.content { position: relative; background:
+  radial-gradient(900px 420px at 85% -10%, var(--accent-soft), transparent 70%),
+  radial-gradient(700px 380px at 0% 110%, var(--blue-soft), transparent 70%); }
+.topbar { background: color-mix(in srgb, var(--panel) 72%, transparent); backdrop-filter: blur(14px) saturate(1.4); position: relative; z-index: 2; }
+.topbar h1 { font-size: 21px; letter-spacing: -.02em; }
+.eyebrow { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .12em; background: linear-gradient(90deg, var(--accent), var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.view.active { animation: fade-up .25s ease; }
+@keyframes fade-up { from { opacity: 0; transform: translateY(6px); } }
+
+.sidebar { background: linear-gradient(180deg, var(--panel), var(--panel-2)); }
+.nav-item { position: relative; transition: background .15s, color .15s; }
+.nav-item.active { color: var(--accent); font-weight: 600; }
+.nav-item.active::before { content: ""; position: absolute; left: -12px; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: linear-gradient(var(--accent), var(--accent-2)); }
+.floors { gap: 4px; }
+.floor-item { padding: 7px 8px; border: 1px solid transparent; transition: background .15s, border-color .15s; }
+.floor-item.active { border-color: color-mix(in srgb, var(--accent) 35%, transparent); color: var(--text); font-weight: 600; }
+.ws-tile { position: relative; width: 26px; height: 26px; border-radius: 8px; flex: none; display: grid; place-items: center; color: #fff; font-weight: 750; font-size: 12.5px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
+.ws-tile .floor-dot { position: absolute; right: -3px; bottom: -3px; border: 2px solid var(--panel); width: 10px; height: 10px; }
+.ws-tile .floor-dot:not(.busy):not(.err) { background: var(--green); }
+
+.card { transition: border-color .15s, box-shadow .2s, transform .2s; }
+.stat .v { background: linear-gradient(135deg, var(--text), var(--muted)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.stat:hover, .agent:hover { transform: translateY(-2px); border-color: var(--border-2); }
+.composer { border-radius: 16px; padding: 16px; }
+.composer:focus-within { border-color: transparent; box-shadow: 0 0 0 1.5px var(--accent), 0 10px 40px var(--accent-soft); }
+
+.col { position: relative; background: color-mix(in srgb, var(--panel-2) 80%, transparent); border-radius: 14px; overflow: hidden; }
+.col::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: var(--c); opacity: .85; }
+.col::after { content: ""; position: absolute; inset: 0 0 auto; height: 70px; background: linear-gradient(color-mix(in srgb, var(--c) 10%, transparent), transparent); pointer-events: none; }
+.col-head { position: relative; z-index: 1; text-transform: uppercase; letter-spacing: .06em; font-size: 11.5px; }
+.col-head .dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 22%, transparent); }
+.col-head .n { background: var(--panel); border: 1px solid var(--border); border-radius: 99px; padding: 0 8px; font-size: 11px; }
+.tcard { position: relative; z-index: 1; transition: transform .15s, border-color .15s, box-shadow .15s; }
+.tcard:hover { transform: translateY(-2px); box-shadow: 0 10px 28px rgba(0,0,0,.18); }
+
 /* ---------- Toast ---------- */
 .toasts { position: fixed; bottom: 20px; right: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
 .toast { background: var(--panel); border: 1px solid var(--border); box-shadow: var(--shadow); border-radius: 10px; padding: 10px 14px; font-size: 13px; animation: slide .2s ease; }
