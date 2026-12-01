@@ -149,7 +149,7 @@ function planMeters(plan, big) {
 
 function renderTopbar() {
   const f = S.floors.find(x => x.id === floorId);
-  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `Ask · ${f.name}` : 'Ask', team: 'Team', usage: 'Usage', settings: 'Settings' };
+  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `R&D · ${f.name}` : 'R&D', team: 'Team', usage: 'Usage', settings: 'Settings' };
   $('#page-title').textContent = titles[view];
   $('#page-eyebrow').textContent = f && ['board', 'timeline', 'ask'].includes(view) ? 'Workspace' : 'A Team';
   let sub = '';
