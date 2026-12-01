@@ -266,10 +266,26 @@ async function openPreview(id) {
     ${c.notes.map(n => `<div class="pv-note">${esc(n.text)}</div>`).join('')}
     <div class="tl-date" style="margin-top:12px">${c.files.length} file${c.files.length === 1 ? '' : 's'} changed</div>
     ${c.files.map(f => `<div class="pv-file"><span class="mono">${esc(f.path)}</span><span class="pv-a">+${esc(f.add)}</span><span class="pv-d">−${esc(f.del)}</span></div>`).join('')}
+    ${shotsHTML(id, c)}
     <pre class="pv-diff mono">${diff || '<div class="faint">No differences from the main branch.</div>'}</pre>
     ${t?.pr_url ? `<a href="${esc(t.pr_url)}" target="_blank">Open the PR on GitHub ↗</a>` : ''}`);
 }
-$('#pv-close').onclick = () => $('#preview').hidden = true;
+// before / after pictures: pages are screenshotted by the server, images are shown as they are
+function shotsHTML(id, c) {
+  if (!c.visuals?.length) return '';
+  const side = (v, s) => {
+    if (!v[s]) return `<div class="pv-none">${s === 'before' ? 'New in this change' : 'Removed by this change'}</div>`;
+    if (v.kind === 'page' && !c.can_shoot) return '<div class="pv-none">Install Edge or Chrome to see screenshots</div>';
+    const src = `/api/tickets/${id}/${v.kind === 'page' ? 'shot' : 'file'}/${s}/${v.path.split('/').map(encodeURIComponent).join('/')}`;
+    return `<a href="${src}" target="_blank"><img src="${src}" alt="${s}" loading="lazy"
+      onerror="this.parentNode.outerHTML='<div class=pv-none>Couldn\\'t render this</div>'"></a>`;
+  };
+  return `<div class="tl-date" style="margin-top:12px">Before → After</div>
+    ${c.visuals.map(v => `<div class="pv-shot"><div class="mono small faint">${esc(v.path)}</div>
+      <div class="pv-pair"><figure>${side(v, 'before')}<figcaption>Before</figcaption></figure>
+      <figure>${side(v, 'after')}<figcaption>After</figcaption></figure></div></div>`).join('')}`;
+}
+$('#pv-close').onclick =() => $('#preview').hidden = true;
 $('#preview').onclick = e => { if (e.target.id === 'preview') e.target.hidden = true; };
 document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#preview').hidden = true; });
 

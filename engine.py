@@ -9,13 +9,16 @@ engine.py - where the work happens.
   GitHub helpers   connect repos as new floors
 """
 
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 import store
 from store import log, update_ticket
@@ -421,8 +424,102 @@ def changes(ticket_id):
         add, dele, path = line.split("\t", 2)
         files.append({"path": path, "add": add, "del": dele})
     notes = store.q("SELECT text, ts FROM logs WHERE ticket_id=? AND kind='ai' ORDER BY id", (t["id"],))
-    return {"files": files, "notes": notes[-2:],
+    return {"files": files, "notes": notes[-2:], "visuals": visuals(t, floor, [f["path"] for f in files]),
+            "can_shoot": bool(browser()),
             "diff": sh(["git", "diff", rng], floor["path"], show=False)[:200000]}
+
+
+# ----------------------------------------------------------------------------
+# Before / after screenshots for the preview: changed web pages are rendered as
+# they were on main (before) and on the ticket's branch (after) with a headless
+# Edge/Chrome. Changed images are shown as-is from both sides.
+# ----------------------------------------------------------------------------
+SHOTS = HERE / "shots"
+PAGE_EXT = (".html", ".htm")
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
+BROWSERS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe"]
+_shot_lock = threading.Lock()   # one headless browser at a time (they share a profile folder)
+
+
+def browser():
+    return next((b for b in BROWSERS if Path(b).exists()), None) or \
+        next((shutil.which(n) for n in ("msedge", "chrome", "google-chrome", "chromium") if shutil.which(n)), None)
+
+
+def _side_ref(t, floor, side):
+    """before = where the branch left main, after = the branch tip."""
+    after = sh(["git", "rev-parse", t["branch"]], floor["path"], show=False)
+    if side == "after":
+        return after
+    return sh(["git", "merge-base", floor["main_branch"], after], floor["path"], show=False)
+
+
+def _exists(floor, ref, path):
+    return subprocess.run(["git", "cat-file", "-e", f"{ref}:{path}"], cwd=floor["path"],
+                          capture_output=True).returncode == 0
+
+
+def visuals(t, floor, paths):
+    """Which before/after pictures are worth showing: changed images + pages (max 3)."""
+    refs = {s: _side_ref(t, floor, s) for s in ("before", "after")}
+    pages, images = [], []
+    for p in paths:
+        low = p.lower()
+        if low.endswith(IMAGE_EXT):
+            images.append(p)
+        elif low.endswith(PAGE_EXT):
+            pages.append(p)
+        elif low.endswith((".css", ".js")):   # a style/script change: show the page next to it
+            idx = str(PurePosixPath(p).parent / "index.html")
+            if _exists(floor, refs["after"], idx):
+                pages.append(idx)
+    out = [{"path": p, "kind": "page"} for p in dict.fromkeys(pages)][:3] + \
+          [{"path": p, "kind": "image"} for p in images[:6]]
+    for v in out:
+        v.update({s: _exists(floor, refs[s], v["path"]) for s in refs})
+    return out
+
+
+def _ticket_floor(ticket_id):
+    t = store.one("SELECT * FROM tickets WHERE id=?", (ticket_id,))
+    if not t or not t["branch"]:
+        raise StepError("This ticket has no changes yet")
+    return t, store.one("SELECT * FROM floors WHERE id=?", (t["floor_id"],))
+
+
+def git_file(ticket_id, side, path):
+    """A file as it is on one side. Pages get their root links (/app.js) pointed back here."""
+    t, floor = _ticket_floor(ticket_id)
+    p = subprocess.run(["git", "show", f"{_side_ref(t, floor, side)}:{path}"], cwd=floor["path"], capture_output=True)
+    if p.returncode != 0:
+        raise StepError(f"{path} doesn't exist {side} this change")
+    if path.lower().endswith(PAGE_EXT):
+        base = f"/api/tickets/{ticket_id}/file/{side}/".encode()
+        return re.sub(rb"""((?:src|href)\s*=\s*["'])/(?!/)""", rb"\1" + base, p.stdout)
+    return p.stdout
+
+
+def screenshot(ticket_id, side, path, server_url):
+    """PNG of a page on one side, cached per commit so it's only rendered once."""
+    t, floor = _ticket_floor(ticket_id)
+    exe = browser()
+    if not exe:
+        raise StepError("Install Microsoft Edge or Google Chrome to see screenshots")
+    ref = _side_ref(t, floor, side)
+    SHOTS.mkdir(exist_ok=True)
+    out = SHOTS / (hashlib.sha1(f"{ref}:{path}".encode()).hexdigest()[:20] + ".png")
+    with _shot_lock:
+        if not out.exists():
+            url = f"{server_url}/api/tickets/{ticket_id}/file/{side}/{quote(path)}"
+            subprocess.run([exe, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+                            f"--user-data-dir={SHOTS / 'profile'}", "--window-size=1280,800",
+                            "--virtual-time-budget=4000", f"--screenshot={out}", url],
+                           capture_output=True, timeout=90)
+    if not out.exists():
+        raise StepError("The browser couldn't take a screenshot")
+    return out.read_bytes()
 
 
 def deploy(ticket_id):

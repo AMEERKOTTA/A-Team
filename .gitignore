@@ -3,5 +3,6 @@ team.db
 team.db-*
 floors/
 worktrees/
+shots/
 __pycache__/
 *.pyc

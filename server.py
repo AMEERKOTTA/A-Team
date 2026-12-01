@@ -12,6 +12,7 @@ Files:
 """
 
 import json
+import mimetypes
 import re
 import shutil
 import subprocess
@@ -19,7 +20,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 
 import engine
 import store
@@ -180,6 +181,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(engine.changes(int(m.group(1))))
             except engine.StepError as e:
                 return self.send({"error": str(e)}, code=400)
+        # a changed file as it was before / after a ticket, or a screenshot of that page
+        if m := re.fullmatch(r"/api/tickets/(\d+)/(file|shot)/(before|after)/(.+)", p):
+            tid, side, path = int(m.group(1)), m.group(3), unquote(m.group(4))
+            try:
+                if m.group(2) == "shot":
+                    return self.send(engine.screenshot(tid, side, path, f"http://127.0.0.1:{PORT}"), "image/png")
+                return self.send(engine.git_file(tid, side, path), TYPES.get(Path(path).suffix.lower())
+                                 or mimetypes.guess_type(path)[0] or "application/octet-stream")
+            except (engine.StepError, subprocess.TimeoutExpired) as e:
+                return self.send({"error": str(e)}, code=404)
         if p == "/api/github/repos":
             acct = qs.get("account", [""])[0] or None
             try:
