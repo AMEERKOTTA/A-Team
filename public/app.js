@@ -197,7 +197,7 @@ function ticketCard(t) {
     ${working ? `<div class="doing">● ${esc(agent.busy.activity)}</div>` : ''}
     ${t.feedback && ['todo', 'failed'].includes(t.status) ? `<div class="fb">${esc(t.feedback)}</div>` : ''}
     ${link ? `<div style="margin-top:6px;font-size:12px">${link}</div>` : ''}
-    ${t.status === 'awaiting_deploy' ? `<div class="act"><button class="btn green sm" data-deploy="${t.id}">🚀 Deploy</button></div>` : ''}
+    ${t.status === 'awaiting_deploy' ? `<div class="act"><button class="btn sm" data-preview="${t.id}">👁 Preview</button><button class="btn green sm" data-deploy="${t.id}">🚀 Deploy</button></div>` : ''}
     ${t.status === 'failed' ? `<div class="act"><button class="btn sm" data-retry="${t.id}">↻ Retry</button></div>` : ''}
   </div>`;
 }
@@ -224,6 +224,7 @@ function renderBoard() {
       <div class="col-body">${ts.map(ticketCard).join('') || '<div class="empty">Nothing here</div>'}</div></div>`;
   }).join(''));
   $$('[data-deploy]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = 'Deploying…'; await api(`/api/tickets/${b.dataset.deploy}/deploy`, {}); });
+  $$('[data-preview]').forEach(b => b.onclick = () => openPreview(+b.dataset.preview));
   $$('[data-retry]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.retry}/retry`, {}).then(refresh));
   $$('[data-del]').forEach(b => b.onclick = () => confirm('Remove this ticket from the board?') && api(`/api/tickets/${b.dataset.del}/delete`, {}).then(refresh));
 
@@ -241,6 +242,36 @@ function renderBoard() {
   if (!log.children.length) log.innerHTML = '<div class="faint">No activity yet. Send the team a task.</div>';
   $('#log-floor').textContent = f?.name || '';
 }
+
+// ---------- preview: check what a ticket would ship before pressing Deploy ----------
+async function openPreview(id) {
+  const t = S.tickets.find(x => x.id === id);
+  const p = $('#preview');
+  p.hidden = false;
+  setHTML($('#pv-title'), `T-${id} · ${esc(t?.text.slice(0, 80) || '')}`);
+  setHTML($('#pv-body'), '<div class="faint">Loading changes…</div>');
+  $('#pv-deploy').disabled = false; $('#pv-deploy').textContent = '🚀 Deploy';
+  $('#pv-deploy').onclick = async () => {
+    $('#pv-deploy').disabled = true; $('#pv-deploy').textContent = 'Deploying…';
+    await api(`/api/tickets/${id}/deploy`, {}); p.hidden = true; refresh();
+  };
+  const c = await api(`/api/tickets/${id}/changes`).catch(() => null);
+  if (!c || p.hidden) return;
+  const diff = c.diff.split('\n').map(l => {
+    const k = l.startsWith('+++') || l.startsWith('---') || l.startsWith('diff ') ? 'f'
+      : l[0] === '+' ? 'a' : l[0] === '-' ? 'd' : l.startsWith('@@') ? 'h' : '';
+    return `<div class="${k}">${esc(l) || ' '}</div>`;
+  }).join('');
+  setHTML($('#pv-body'), `
+    ${c.notes.map(n => `<div class="pv-note">${esc(n.text)}</div>`).join('')}
+    <div class="tl-date" style="margin-top:12px">${c.files.length} file${c.files.length === 1 ? '' : 's'} changed</div>
+    ${c.files.map(f => `<div class="pv-file"><span class="mono">${esc(f.path)}</span><span class="pv-a">+${esc(f.add)}</span><span class="pv-d">−${esc(f.del)}</span></div>`).join('')}
+    <pre class="pv-diff mono">${diff || '<div class="faint">No differences from the main branch.</div>'}</pre>
+    ${t?.pr_url ? `<a href="${esc(t.pr_url)}" target="_blank">Open the PR on GitHub ↗</a>` : ''}`);
+}
+$('#pv-close').onclick = () => $('#preview').hidden = true;
+$('#preview').onclick = e => { if (e.target.id === 'preview') e.target.hidden = true; };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#preview').hidden = true; });
 
 // ---------- timeline + later (below the board) ----------
 const dayStart = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000;

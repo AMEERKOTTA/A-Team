@@ -223,6 +223,15 @@
   <textarea class="input" id="composer" rows="4" placeholder="What should the team build?"></textarea>
   <div class="pop-foot"><span class="hint">Ctrl + Enter</span><button class="btn primary" id="send">Send to team →</button></div>
 </div>
+<!-- preview: review what a ticket will ship, then deploy from here -->
+<div class="pv-back" id="preview" hidden>
+  <div class="card pv-panel">
+    <div class="pop-head"><b id="pv-title"></b><button class="icon-btn" id="pv-close" title="Close (Esc)">×</button></div>
+    <div class="pv-body" id="pv-body"></div>
+    <div class="pop-foot"><span class="faint small">Check the changes, then ship them to the main branch.</span>
+      <button class="btn green" id="pv-deploy">🚀 Deploy</button></div>
+  </div>
+</div>
 <div class="toasts" id="toasts"></div>
 <script src="/app.js"></script>
 </body>

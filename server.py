@@ -12,6 +12,7 @@ Files:
 """
 
 import json
+import re
 import shutil
 import subprocess
 import threading
@@ -174,6 +175,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(state(fid))
         if p == "/api/usage":
             return self.send(usage())
+        if m := re.fullmatch(r"/api/tickets/(\d+)/changes", p):
+            try:
+                return self.send(engine.changes(int(m.group(1))))
+            except engine.StepError as e:
+                return self.send({"error": str(e)}, code=400)
         if p == "/api/github/repos":
             acct = qs.get("account", [""])[0] or None
             try:

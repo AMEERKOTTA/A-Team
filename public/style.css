@@ -142,6 +142,21 @@ body[data-view="ask"] .fab, body[data-view="ask"] .composer-pop { display: none;
 .composer-pop textarea { resize: vertical; min-height: 96px; max-height: 300px; }
 .composer-pop .pop-foot { display: flex; align-items: center; justify-content: space-between; }
 .composer-pop .hint { color: var(--faint); font-size: 11.5px; }
+.pv-back { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.pv-back[hidden] { display: none; }
+.pv-panel { width: min(920px, 100%); max-height: calc(100vh - 48px); display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 16px; animation: slide .15s ease; }
+.pv-panel .pop-head, .pv-panel .pop-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pv-body { flex: 1; min-height: 0; overflow: auto; font-size: 13px; }
+.pv-note { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin-bottom: 6px; white-space: pre-wrap; }
+.pv-file { display: flex; gap: 10px; padding: 3px 0; font-size: 12.5px; }
+.pv-file .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pv-a, .pv-diff .a { color: var(--green); }
+.pv-d, .pv-diff .d { color: var(--red); }
+.pv-diff { margin: 10px 0; padding: 10px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; font-size: 12px; overflow-x: auto; white-space: pre; }
+.pv-diff .a { background: color-mix(in srgb, var(--green) 12%, transparent); }
+.pv-diff .d { background: color-mix(in srgb, var(--red) 12%, transparent); }
+.pv-diff .h { color: var(--blue); }
+.pv-diff .f { font-weight: 700; color: var(--muted); }
 .timeline { max-height: 360px; overflow: auto; margin-top: 10px; }
 .tl-day { margin-bottom: 12px; }
 .tl-date { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 6px; }
