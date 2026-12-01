@@ -12,6 +12,7 @@ Files:
 """
 
 import json
+import shutil
 import subprocess
 import threading
 import time
@@ -39,15 +40,33 @@ def cached(key, seconds, fn):
     return _cache[key][1]
 
 
+def claude_status(account_id):
+    return cached("claude:" + account_id, 10, lambda: engine.claude_status(account_id))
+
+
+def claude_accounts():
+    """Every Claude login A Team knows about, with live sign-in status and plan limits."""
+    default = engine.default_claude()
+    out = []
+    for a in engine.claude_accounts():
+        st = claude_status(a["id"])
+        out.append({"id": a["id"], "label": a["label"], "builtin": a["config_dir"] is None,
+                    "default": a["id"] == default, "loggedIn": st.get("loggedIn", False),
+                    "email": st.get("email"), "plan": st.get("subscriptionType"),
+                    "limits": store.kv_get(f"plan_limits:{a['id']}")})
+    return out
+
+
 def claude_account():
-    def check():
-        p = subprocess.run(["claude", "auth", "status", "--json"], capture_output=True,
-                           text=True, encoding="utf-8", errors="replace")
-        try:
-            return json.loads(p.stdout)
-        except json.JSONDecodeError:
-            return {"loggedIn": False}
-    return cached("claude", 10, check)
+    """The default account (shown in the sidebar)."""
+    return claude_status(engine.default_claude())
+
+
+def claude_login(account_id):
+    """Open a console running `claude auth login` for ONE account (its own config folder)."""
+    subprocess.Popen(["claude", "auth", "login", "--claudeai"], env=engine.claude_env(account_id),
+                     creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+    _cache.pop("claude:" + account_id, None)
 
 
 def github_account():
@@ -90,8 +109,9 @@ def state(floor_id):
     return {
         "now": time.time(),
         "floors": floors, "agents": agents, "tickets": tickets, "logs": logs, "messages": messages,
-        "claude": claude_account(), "github": github_account(),
-        "plan": store.kv_get("plan_limits"),
+        "claude": claude_account(), "claude_accounts": claude_accounts(), "github": github_account(),
+        "floor_claude": engine.floor_claude(floor_id) if floor_id else engine.default_claude(),
+        "plan": store.kv_get(f"plan_limits:{engine.floor_claude(floor_id) if floor_id else engine.default_claude()}"),
     }
 
 
@@ -114,9 +134,14 @@ def usage():
         FROM runs r JOIN floors f ON f.id=r.floor_id GROUP BY r.floor_id ORDER BY tokens DESC""")
     by_model = store.q(f"""SELECT COALESCE(model,'default') AS model, COUNT(*) AS runs,
         SUM({tok}) AS tokens, SUM(cost_usd) AS cost FROM runs GROUP BY model ORDER BY tokens DESC""")
+    by_account = store.q(f"""SELECT COALESCE(r.claude_account,'main') AS id, COALESCE(c.label, r.claude_account, 'Main') AS label,
+        COUNT(*) AS runs, SUM({tok}) AS tokens, SUM(r.cost_usd) AS cost
+        FROM runs r LEFT JOIN claude_accounts c ON c.id=COALESCE(r.claude_account,'main')
+        GROUP BY COALESCE(r.claude_account,'main') ORDER BY tokens DESC""")
     status = store.q("SELECT status, COUNT(*) AS n FROM tickets GROUP BY status")
     return {"totals": totals, "days": days, "by_agent": by_agent, "by_floor": by_floor,
-            "by_model": by_model, "status": status, "plan": store.kv_get("plan_limits")}
+            "by_model": by_model, "by_account": by_account, "status": status,
+            "accounts": claude_accounts()}
 
 
 # ----------------------------------------------------------------------------
@@ -245,18 +270,40 @@ class Handler(BaseHTTPRequestHandler):
                     store.ex("UPDATE floors SET deploy_cmd=? WHERE id=?", ((d["deploy_cmd"] or "").strip() or None, int(fid)))
                 if "gh_account" in d:
                     store.ex("UPDATE floors SET gh_account=? WHERE id=?", (d["gh_account"] or None, int(fid)))
+                if "claude_account" in d:   # "" = follow the default account
+                    store.ex("UPDATE floors SET claude_account=? WHERE id=?", (d["claude_account"] or None, int(fid)))
             case ["api", "floors", fid, "remove"]:
                 f = int(fid)
                 store.ex("DELETE FROM agents WHERE floor_id=?", (f,))
                 store.ex("DELETE FROM tickets WHERE floor_id=?", (f,))
                 store.ex("DELETE FROM floors WHERE id=?", (f,))   # the repo folder itself is left on disk
             # --- accounts ---
-            case ["api", "claude", "login"]:
-                open_console(["claude", "auth", "login", "--claudeai"])
-                _cache.pop("claude", None)
-            case ["api", "claude", "logout"]:
-                subprocess.run(["claude", "auth", "logout"], capture_output=True)
-                _cache.pop("claude", None)
+            case ["api", "claude", "login"]:                  # sign in the default account
+                claude_login(engine.default_claude())
+            case ["api", "claude", "accounts"]:               # add another Claude account (e.g. Max)
+                acct = engine.add_claude_account(d.get("label"))
+                claude_login(acct)
+                return {"id": acct}
+            case ["api", "claude", acct, "login"]:
+                claude_login(acct)
+            case ["api", "claude", acct, "logout"]:
+                subprocess.run(["claude", "auth", "logout"], capture_output=True, env=engine.claude_env(acct))
+                _cache.pop("claude:" + acct, None)
+            case ["api", "claude", acct, "default"]:          # floors without their own choice use this
+                store.kv_set("claude_default", acct)
+            case ["api", "claude", acct, "remove"]:
+                if acct == "main":
+                    raise ValueError("The main account can't be removed. Sign it out instead.")
+                if store.one("SELECT 1 FROM floors WHERE claude_account=?", (acct,)):
+                    raise ValueError("Some floors use this account. Switch them first.")
+                a = store.one("SELECT * FROM claude_accounts WHERE id=?", (acct,))
+                if a:
+                    subprocess.run(["claude", "auth", "logout"], capture_output=True, env=engine.claude_env(acct))
+                    store.ex("DELETE FROM claude_accounts WHERE id=?", (acct,))
+                    if engine.default_claude() == acct:
+                        store.kv_set("claude_default", "main")
+                    shutil.rmtree(a["config_dir"], ignore_errors=True)   # delete its saved login
+                _cache.pop("claude:" + acct, None)
             case ["api", "github", "login"]:      # also used to ADD another account
                 open_console(["gh", "auth", "login", "--hostname", "github.com", "--web",
                               "--git-protocol", "https", "--skip-ssh-key"])
@@ -283,6 +330,6 @@ if __name__ == "__main__":
     engine.WORKTREES.mkdir(exist_ok=True)
     store.init()
     threading.Thread(target=engine.heartbeat,
-                     args=(lambda: claude_account().get("loggedIn", False),), daemon=True).start()
+                     args=(lambda acct: claude_status(acct).get("loggedIn", False),), daemon=True).start()
     print(f"A Team running on http://localhost:{PORT}")
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

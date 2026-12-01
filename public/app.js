@@ -104,7 +104,9 @@ function renderSidebar() {
   $$('#floor-list [data-floor]').forEach(b => b.onclick = () => pickFloor(+b.dataset.floor));
 
   const c = S.claude || {}, g = S.github || {};
-  setHTML($('#acct-claude'), `<span class="status-dot ${c.loggedIn ? '' : 'off'}"></span><span class="lbl">Claude</span><span class="val">${c.loggedIn ? esc(c.subscriptionType || c.email || 'signed in') : 'Sign in'}</span>`);
+  const ca = S.claude_accounts || [], caOn = ca.filter(a => a.loggedIn);
+  setHTML($('#acct-claude'), `<span class="status-dot ${caOn.length ? '' : 'off'}"></span><span class="lbl">Claude</span><span class="val">${
+    caOn.length ? caOn.map(a => esc(a.plan || a.label)).join(' + ') : 'Sign in'}</span>`);
   setHTML($('#acct-github'), `<span class="status-dot ${g.user ? '' : 'off'}"></span><span class="lbl">GitHub</span><span class="val">${g.user ? '@' + esc(g.user) + ((g.accounts || []).length > 1 ? ` +${g.accounts.length - 1}` : '') : 'Connect'}</span>`);
 
   const working = S.agents.filter(a => a.busy).length;
@@ -187,7 +189,8 @@ function ticketCard(t) {
 function renderBoard() {
   const f = S.floors.find(x => x.id === floorId);
   let banners = '';
-  if (!S.claude?.loggedIn) banners += `<div class="banner bad">⏸ Agents are paused: no Claude account is signed in.<button class="btn sm" onclick="claudeLogin()">Sign in to Claude</button></div>`;
+  const fc = (S.claude_accounts || []).find(a => a.id === S.floor_claude);
+  if (fc && !fc.loggedIn) banners += `<div class="banner bad">⏸ Agents on this floor are paused: Claude account "${esc(fc.label)}" is not signed in.<button class="btn sm" onclick="go('settings')">Open Settings</button></div>`;
   if (f?.state === 'cloning') banners += `<div class="banner warn">⏳ ${esc(f.state_msg || 'Cloning…')}</div>`;
   if (f?.state === 'error') banners += `<div class="banner bad">⚠ ${esc(f.state_msg)}</div>`;
   if (f && !S.agents.some(a => a.floor_id === f.id && a.enabled && a.role === 'dev'))
@@ -452,7 +455,12 @@ async function loadUsage() {
     ['Avg run time', fmtDur(T.avg_ms), 'per Claude session'],
   ].map(([k, v, s]) => `<div class="card stat"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join(''));
 
-  setHTML($('#plan-meters'), planMeters(U.plan, true) || '<div class="empty">Shows up after the first agent run</div>');
+  setHTML($('#plan-meters'), (U.accounts || []).map(a => `
+    <div style="margin-bottom:14px"><div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+      <b>${esc(a.label)}</b>${a.plan ? `<span class="pill">${esc(a.plan)}</span>` : ''}${a.loggedIn ? '' : '<span class="pill bad">not signed in</span>'}
+      <span class="faint small" style="margin-left:auto">${esc(a.email || '')}</span></div>
+      ${planMeters(a.limits, true) || '<div class="empty">Shows up after this account\'s first agent run</div>'}</div>`).join('')
+    || '<div class="empty">No Claude accounts</div>');
 
   const parts = [['Cache read', T.cache_read, '#4f8cff'], ['Cache write', T.cache_write, '#7c6cf6'], ['Input', T.input, '#f5a524'], ['Output', T.output, '#22c55e']];
   const tot = parts.reduce((s, p) => s + p[1], 0) || 1;
@@ -486,6 +494,8 @@ async function loadUsage() {
     ['Runs', r => r.runs, 'num'], ['Tokens', r => fmtN(r.tokens), 'num'], ['Cost', r => fmt$(r.cost), 'num'], ['Avg', r => fmtDur(r.avg_ms), 'num']]));
   setHTML($('#by-floor'), tbl(U.by_floor, [['Floor', r => `<b>${esc(r.name)}</b>`], ['Shipped', r => r.shipped, 'num'],
     ['Runs', r => r.runs, 'num'], ['Tokens', r => fmtN(r.tokens), 'num'], ['Cost', r => fmt$(r.cost), 'num']]));
+  setHTML($('#by-account'), tbl(U.by_account || [], [['Account', r => `<b>${esc(r.label)}</b>`],
+    ['Runs', r => r.runs, 'num'], ['Tokens', r => fmtN(r.tokens), 'num'], ['Cost', r => fmt$(r.cost), 'num']]));
   setHTML($('#by-model'), tbl(U.by_model, [['Model', r => `<span class="mono">${esc(r.model)}</span>`],
     ['Runs', r => r.runs, 'num'], ['Tokens', r => fmtN(r.tokens), 'num'], ['Cost', r => fmt$(r.cost), 'num']]));
 }
@@ -493,12 +503,28 @@ async function loadUsage() {
 // ---------- SETTINGS ----------
 function renderSettings() {
   const c = S.claude || {}, g = S.github || {};
+  const CA = S.claude_accounts || [];
   setHTML($('#accounts'), `
-    <div class="card acct-card"><div class="ico" style="background:#d97757;color:#fff">✳</div>
-      <div class="grow"><h3>Claude</h3><div class="muted small">${c.loggedIn
-        ? `Signed in${c.email ? ' as <b>' + esc(c.email) + '</b>' : ''}${c.subscriptionType ? ' · ' + esc(c.subscriptionType) : ''}. All agents run as this account.`
-        : 'Not signed in. Agents are paused until you sign in.'}</div></div>
-      ${c.loggedIn ? '<button class="btn sm" onclick="claudeLogout()">Sign out</button>' : '<button class="btn primary sm" onclick="claudeLogin()">Sign in</button>'}</div>
+    <div class="card card-pad">
+      <div style="display:flex;gap:14px;align-items:center;margin-bottom:10px">
+        <div class="ico" style="width:42px;height:42px;border-radius:11px;display:grid;place-items:center;font-weight:800;font-size:18px;background:#d97757;color:#fff">✳</div>
+        <div style="flex:1"><h3>Claude accounts</h3><div class="muted small">Each floor's agents run as one of these (e.g. Pro for small things, Max for big projects).</div></div>
+        <button class="btn primary sm" onclick="claudeAdd()">+ Add account</button></div>
+      ${CA.map(a => {
+        const lim = a.limits?.unifiedWindows || {}, w5 = lim.five_hour, w7 = lim.seven_day;
+        const uses = S.floors.filter(f => (f.claude_account || CA.find(x => x.default)?.id) === a.id).map(f => esc(f.name)).join(', ');
+        return `<div class="gh-acct">
+          <div class="avatar" style="background:${a.loggedIn ? '#d97757' : 'var(--faint)'}">${esc(initials(a.label))}</div>
+          <div class="grow"><b>${esc(a.label)}</b> ${a.plan ? `<span class="pill">${esc(a.plan)}</span>` : ''} ${a.default ? '<span class="pill ok">default</span>' : ''}
+            ${a.loggedIn ? '' : '<span class="pill bad">not signed in</span>'}
+            <div class="faint small">${a.loggedIn ? esc(a.email || 'signed in') : 'Press Sign in to connect this account'} · ${uses ? 'used by ' + uses : 'no floors'}
+              ${w5 ? ` · 5h ${Math.round(w5.utilization * 100)}%` : ''}${w7 ? ` · 7d ${Math.round(w7.utilization * 100)}%` : ''}</div></div>
+          ${a.default ? '' : `<button class="btn sm" data-cadefault="${a.id}">Make default</button>`}
+          ${a.loggedIn ? `<button class="btn sm" data-caout="${a.id}">Sign out</button>` : `<button class="btn primary sm" data-cain="${a.id}">Sign in</button>`}
+          ${a.builtin ? '' : `<button class="btn sm danger" data-carm="${a.id}">Remove</button>`}
+        </div>`;
+      }).join('')}
+    </div>
     <div class="card card-pad">
       <div style="display:flex;gap:14px;align-items:center;margin-bottom:10px">
         <div class="ico" style="width:42px;height:42px;border-radius:11px;display:grid;place-items:center;font-weight:800;font-size:18px;background:var(--text);color:var(--bg)">⎇</div>
@@ -512,6 +538,12 @@ function renderSettings() {
           <button class="btn sm danger" data-ghout="${esc(a.login)}" title="Sign this account out of this computer">Remove</button>
         </div>`).join('') || '<div class="empty">No GitHub account connected yet</div>'}
     </div>`);
+  $$('[data-cadefault]').forEach(b => b.onclick = () => api(`/api/claude/${b.dataset.cadefault}/default`, {}).then(() => { toast('Default Claude account changed'); refresh(); }));
+  $$('[data-cain]').forEach(b => b.onclick = () => api(`/api/claude/${b.dataset.cain}/login`, {}).then(() => toast('Login window opened. Sign in to THIS account in your browser.')));
+  $$('[data-caout]').forEach(b => b.onclick = () => confirm('Sign this Claude account out? Floors using it pause until you sign in again.') &&
+    api(`/api/claude/${b.dataset.caout}/logout`, {}).then(refresh));
+  $$('[data-carm]').forEach(b => b.onclick = () => confirm('Remove this Claude account from A Team? Its saved login is deleted from this computer.') &&
+    api(`/api/claude/${b.dataset.carm}/remove`, {}).then(() => { toast('Account removed'); refresh(); }));
   $$('[data-ghswitch]').forEach(b => b.onclick = () => api('/api/github/switch', { user: b.dataset.ghswitch }).then(() => { toast('Default account changed'); refresh(); }));
   $$('[data-ghout]').forEach(b => b.onclick = () => confirm(`Sign @${b.dataset.ghout} out of GitHub on this computer?`) &&
     api('/api/github/logout', { user: b.dataset.ghout }).then(() => { toast('Account removed'); refresh(); }));
@@ -527,6 +559,10 @@ function renderSettings() {
       <div style="display:flex;gap:8px;align-items:center"><b>${esc(f.name)}</b>
         ${f.github ? `<span class="pill ok">⎇ ${esc(f.github)}</span>` : '<span class="pill">local only, no PRs</span>'}
         <span class="pill">branch: ${esc(f.main_branch)}</span>
+        <select class="input" data-flclaude="${f.id}" title="Claude account this floor's agents run as" style="width:auto;padding:2px 8px;font-size:12px">
+          <option value="" ${!f.claude_account ? 'selected' : ''}>✳ default (${esc(CA.find(a => a.default)?.label || 'Main')})</option>
+          ${CA.map(a => `<option value="${esc(a.id)}" ${a.id === f.claude_account ? 'selected' : ''}>✳ ${esc(a.label)}${a.plan ? ' · ' + esc(a.plan) : ''}</option>`).join('')}
+        </select>
         ${f.github ? `<select class="input" data-flacct="${f.id}" title="GitHub account this floor pushes and opens PRs as" style="width:auto;padding:2px 8px;font-size:12px">
           ${(g.accounts || []).map(a => `<option value="${esc(a.login)}" ${a.login === f.gh_account ? 'selected' : ''}>as @${esc(a.login)}</option>`).join('')}
           ${f.gh_account && !(g.accounts || []).some(a => a.login === f.gh_account) ? `<option selected>as @${esc(f.gh_account)} (signed out)</option>` : ''}
@@ -537,6 +573,8 @@ function renderSettings() {
         <button class="btn sm" data-savedc="${f.id}">Save</button></div>
     </div>
     <div><button class="btn sm danger" data-rmfloor="${f.id}">Remove</button></div></div>`).join('') || '<div class="empty">No floors</div>');
+  $$('[data-flclaude]').forEach(s => s.onchange = () => api(`/api/floors/${s.dataset.flclaude}/settings`, { claude_account: s.value })
+    .then(() => { s.blur(); toast('Floor agents will use this Claude account'); refresh(); }));
   $$('[data-flacct]').forEach(s => s.onchange = () => api(`/api/floors/${s.dataset.flacct}/settings`, { gh_account: s.value })
     .then(() => { s.blur(); toast('Floor will now use @' + s.value); refresh(); }));
   $$('[data-savedc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.savedc}/settings`, { deploy_cmd: $('#dc-' + b.dataset.savedc).value }).then(() => toast('Saved')));
@@ -590,6 +628,12 @@ $$('#add-tabs button').forEach(b => b.onclick = () => {
 
 // ---------- accounts ----------
 window.claudeLogin = async () => { await api('/api/claude/login', {}); toast('A login window opened. Finish signing in in your browser.'); };
+window.claudeAdd = async () => {
+  const label = prompt('Name for this Claude account (e.g. "Max" or "Work"):\n\nNext, a login window opens. In your browser, sign in to claude.ai as THAT account (use a private window, or sign out of claude.ai first).');
+  if (!label) return;
+  await api('/api/claude/accounts', { label });
+  toast('Login window opened for ' + label); refresh();
+};
 window.claudeLogout = async () => { if (confirm('Sign the Claude CLI out? Agents pause until you sign in again.')) { await api('/api/claude/logout', {}); refresh(); } };
 window.githubLogin = async () => {
   if (S?.github?.accounts?.length && !confirm('Adding another GitHub account:\n\n1. A small window opens with a one-time code.\n2. Your browser opens GitHub. Make sure you are signed in there as the NEW account (use a private/incognito window, or sign out of GitHub in the browser first).\n3. Enter the code and approve.\n\nContinue?')) return;

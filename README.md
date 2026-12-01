@@ -20,6 +20,8 @@ the git history are the memory.
 - **Usage**: tokens, API-equivalent cost, 14-day chart, per agent / floor / model, and your Claude plan's 5-hour / 7-day limits
 - **Floors from GitHub**: pick a repo, it's cloned and gets a Dev + Reviewer; agents open real PRs
 - **Multiple GitHub accounts**: each floor pushes and opens PRs as the account you choose
+- **Multiple Claude accounts**: e.g. Pro + Max; each floor's agents run as the account you pick, with plan limits tracked per account
+- **Ask mode**: read-only Q&A with follow-ups; suggested tasks become tickets in one click
 - Light / dark / auto theme
 
 ## Requirements

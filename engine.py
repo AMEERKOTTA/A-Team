@@ -100,6 +100,63 @@ def _describe_tool(name, inp):
     }.get(name, f"Using {name}")
 
 
+# ----------------------------------------------------------------------------
+# Claude accounts: several logins (e.g. Pro + Max). Each one lives in its own
+# config folder; we point the CLI at it with CLAUDE_CONFIG_DIR.
+# Folders live in your home dir (never in the repo) because they hold login tokens.
+# ----------------------------------------------------------------------------
+CLAUDE_PROFILES = Path.home() / ".a-team" / "claude-accounts"
+
+
+def claude_accounts():
+    return store.q("SELECT * FROM claude_accounts ORDER BY created")
+
+
+def default_claude():
+    return store.kv_get("claude_default") or "main"
+
+
+def floor_claude(floor_id):
+    """The Claude account a floor's agents run as (the floor's choice, else the default)."""
+    f = store.one("SELECT claude_account FROM floors WHERE id=?", (floor_id,))
+    acct = (f or {}).get("claude_account") or default_claude()
+    return acct if store.one("SELECT 1 FROM claude_accounts WHERE id=?", (acct,)) else "main"
+
+
+def claude_env(account_id):
+    a = store.one("SELECT * FROM claude_accounts WHERE id=?", (account_id,))
+    env = dict(os.environ)
+    if a and a["config_dir"]:
+        env["CLAUDE_CONFIG_DIR"] = a["config_dir"]
+    else:
+        env.pop("CLAUDE_CONFIG_DIR", None)
+    return env
+
+
+def claude_status(account_id):
+    p = subprocess.run(["claude", "auth", "status", "--json"], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", env=claude_env(account_id))
+    try:
+        return json.loads(p.stdout)
+    except json.JSONDecodeError:
+        return {"loggedIn": False}
+
+
+def add_claude_account(label):
+    label = (label or "").strip()[:40]
+    if not label:
+        raise ValueError("Give the account a name, e.g. Max")
+    slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or "account"
+    base, n = slug, 2
+    while store.one("SELECT 1 FROM claude_accounts WHERE id=?", (slug,)):
+        slug, n = f"{base}-{n}", n + 1
+    folder = CLAUDE_PROFILES / slug
+    folder.mkdir(parents=True, exist_ok=True)
+    store.ex("INSERT INTO claude_accounts (id, label, config_dir, created) VALUES (?,?,?,?)",
+             (slug, label, str(folder), time.time()))
+    return slug
+
+
 def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None):
     """role: overrides the agent's role (e.g. 'ask' = read-only).
     resume: a previous Claude session id, so the agent remembers the conversation.
@@ -112,13 +169,16 @@ def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None):
         args += ["--model", agent["model"]]
     if resume:
         args += ["--resume", resume]
+    acct = floor_claude(ticket["floor_id"])
     log(ticket, "cmd", f"$ claude -p <prompt> --model {agent.get('model') or 'default'} "
-                       f"--allowedTools {tools}" + (" --resume <session>" if resume else ""), agent["id"])
+                       f"--allowedTools {tools}" + (" --resume <session>" if resume else "")
+                       + f"   (Claude account: {acct})", agent["id"])
     agent = dict(agent, role=role)
     meta = meta if meta is not None else {}
+    meta["account"] = acct
 
     started = time.time()
-    p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=claude_env(acct),
                          stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     p.stdin.write(prompt)
     p.stdin.close()
@@ -130,7 +190,7 @@ def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None):
         if p.poll() is None:
             p.kill()      # never leave an orphan Claude running if something broke
     p.wait()
-    return _record_run(ticket, agent, result, model, started, other)
+    return _record_run(ticket, agent, result, model, started, other, acct)
 
 
 def _read_stream(p, ticket, agent, model, other, meta):
@@ -155,21 +215,21 @@ def _read_stream(p, ticket, agent, model, other, meta):
         elif t == "rate_limit_event":
             info = ev.get("rate_limit_info") or {}
             info["seen"] = time.time()
-            store.kv_set("plan_limits", info)
+            store.kv_set(f"plan_limits:{meta.get('account', 'main')}", info)   # limits are per account
         elif t == "result":
             result = ev
     return result, model
 
 
-def _record_run(ticket, agent, result, model, started, other):
+def _record_run(ticket, agent, result, model, started, other, acct):
     if result is None:
         raise StepError("Claude gave no result: " + " ".join(other)[-600:])
 
     u = result.get("usage") or {}
-    store.ex("""INSERT INTO runs (ticket_id, agent_id, floor_id, role, model, started, duration_ms,
+    store.ex("""INSERT INTO runs (ticket_id, agent_id, floor_id, role, model, claude_account, started, duration_ms,
                 input_tokens, output_tokens, cache_read, cache_write, cost_usd, ok)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-             (ticket["id"], agent["id"], ticket["floor_id"], agent["role"], model, started,
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+             (ticket["id"], agent["id"], ticket["floor_id"], agent["role"], model, acct, started,
               result.get("duration_ms") or int((time.time() - started) * 1000),
               u.get("input_tokens", 0), u.get("output_tokens", 0),
               u.get("cache_read_input_tokens", 0), u.get("cache_creation_input_tokens", 0),
@@ -388,13 +448,14 @@ def _work(agent, ticket, job):
 
 
 def heartbeat(is_logged_in):
+    """is_logged_in(account_id) -> bool. Floors whose Claude account is signed out just wait."""
     while True:
         try:
-            if is_logged_in():
+            if True:
                 agents = store.q("""SELECT a.* FROM agents a JOIN floors f ON f.id=a.floor_id
                                     WHERE a.enabled=1 AND f.state='ready' ORDER BY a.id""")
                 for a in agents:
-                    if a["id"] in busy:
+                    if a["id"] in busy or not is_logged_in(floor_claude(a["floor_id"])):
                         continue
                     # questions first: they're quick and you're waiting for the answer
                     t = store.claim(a["floor_id"], "todo", "answering", a["id"], kind="ask")

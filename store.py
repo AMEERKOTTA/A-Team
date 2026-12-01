@@ -73,6 +73,12 @@ CREATE TABLE IF NOT EXISTS logs (
     ts        REAL, kind TEXT, text TEXT
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS claude_accounts (  -- each one = its own Claude login (Pro, Max, ...)
+    id         TEXT PRIMARY KEY,             -- short slug, e.g. "main", "max"
+    label      TEXT NOT NULL,
+    config_dir TEXT,                         -- NULL = the normal ~/.claude login
+    created    REAL
+);
 CREATE TABLE IF NOT EXISTS messages (       -- the conversation of an "Ask" ticket
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     ticket_id INTEGER NOT NULL,
@@ -107,11 +113,22 @@ def init():
         cols = [r[1] for r in _conn.execute("PRAGMA table_info(floors)")]
         if "gh_account" not in cols:   # which GitHub account this floor uses
             _conn.execute("ALTER TABLE floors ADD COLUMN gh_account TEXT")
+        if "claude_account" not in cols:   # which Claude login this floor's agents use (NULL = default)
+            _conn.execute("ALTER TABLE floors ADD COLUMN claude_account TEXT")
+        rcols = [r[1] for r in _conn.execute("PRAGMA table_info(runs)")]
+        if "claude_account" not in rcols:
+            _conn.execute("ALTER TABLE runs ADD COLUMN claude_account TEXT")
+        if not _conn.execute("SELECT 1 FROM claude_accounts").fetchone():
+            _conn.execute("INSERT INTO claude_accounts (id, label, config_dir, created) VALUES ('main', 'Main', NULL, ?)",
+                          (time.time(),))
         tcols = [r[1] for r in _conn.execute("PRAGMA table_info(tickets)")]
         if "kind" not in tcols:        # task = change code, ask = just answer
             _conn.execute("ALTER TABLE tickets ADD COLUMN kind TEXT NOT NULL DEFAULT 'task'")
         if "session_id" not in tcols:  # Claude session, so follow-up questions keep context
             _conn.execute("ALTER TABLE tickets ADD COLUMN session_id TEXT")
+    old = kv_get("plan_limits")                 # older versions kept one global plan-limit record
+    if old and not kv_get("plan_limits:main"):
+        kv_set("plan_limits:main", old)
     if not kv_get("seeded"):           # only ever seed a brand-new database
         if not q("SELECT id FROM floors"):
             seed()
