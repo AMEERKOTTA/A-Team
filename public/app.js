@@ -56,7 +56,7 @@ applyTheme(localStorage.getItem('theme') || 'system');
 
 // ---------- navigation ----------
 function go(v) {
-  view = v; location.hash = v;
+  view = v; location.hash = v; document.body.dataset.view = v;
   $$('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
   $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === v));
   render();
@@ -200,7 +200,10 @@ function renderBoard() {
   setHTML($('#board-banners'), banners);
   $('#composer').placeholder = !f ? 'Add a workspace first'
     : mode === 'ask' ? `Ask a question about ${f.name}. An agent answers, nothing gets changed`
+    : mode === 'later' ? `An idea for ${f.name} to consider later. Agents won't start it yet`
     : `What should the team build on ${f.name}?`;
+  $('#pop-floor').textContent = f?.name || '';
+  renderTimeline(); renderLater();
 
   setHTML($('#board'), COLS.map(c => {
     const ts = S.tickets.filter(t => t.kind !== 'ask' && c.has.includes(t.status));
@@ -226,18 +229,79 @@ function renderBoard() {
   $('#log-floor').textContent = f?.name || '';
 }
 
+// ---------- timeline + later (below the board) ----------
+const dayStart = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000;
+function renderTimeline() {
+  const tasks = S.tickets.filter(t => t.kind !== 'ask');
+  const done = tasks.filter(t => t.status === 'done').sort((a, b) => b.updated - a.updated);
+  const now = new Date(), today = dayStart(now);
+  const periods = [
+    ['Today', today],
+    ['This week', today - ((now.getDay() + 6) % 7) * 86400],          // since Monday
+    ['This month', new Date(now.getFullYear(), now.getMonth(), 1).getTime() / 1000],
+  ];
+  setHTML($('#snapshot'), periods.map(([k, since]) => {
+    const shipped = done.filter(t => t.updated >= since).length, added = tasks.filter(t => t.created >= since).length;
+    return `<div class="card stat"><div class="k">${k}</div><div class="v">${shipped}</div><div class="s">shipped · ${added} task${added === 1 ? '' : 's'} added</div></div>`;
+  }).join('') + `<div class="card stat"><div class="k">In flight</div><div class="v">${tasks.filter(t => !['done', 'failed', 'backlog'].includes(t.status)).length}</div>
+    <div class="s">${tasks.filter(t => t.status === 'backlog').length} parked for later</div></div>`);
+
+  const groups = {};
+  for (const t of done.filter(t => t.updated >= today - 30 * 86400)) {
+    const d = dayStart(new Date(t.updated * 1000));
+    const label = d === today ? 'Today' : d === today - 86400 ? 'Yesterday'
+      : new Date(d * 1000).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+    (groups[label] = groups[label] || []).push(t);
+  }
+  setHTML($('#timeline'), Object.entries(groups).map(([label, ts]) => `<div class="tl-day"><div class="tl-date">${esc(label)}</div>
+    ${ts.map(t => `<div class="tl-item"><span class="tl-dot"></span><div class="grow"><span class="faint">T-${t.id}</span> ${esc(t.text)}
+      <div class="faint small">${new Date(t.updated * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${t.agent_name ? ' · ' + esc(t.agent_name) : ''}
+        ${t.pr_url ? ` · <a href="${esc(t.pr_url)}" target="_blank">PR #${esc(t.pr_url.split('/').pop())}</a>` : ''}</div></div></div>`).join('')}</div>`).join('')
+    || '<div class="empty">Nothing shipped in the last 30 days yet</div>');
+}
+
+function renderLater() {
+  const later = S.tickets.filter(t => t.status === 'backlog');
+  setHTML($('#later-list'), later.map(t => `<div class="later-item"><div class="grow"><span class="faint">T-${t.id}</span> ${esc(t.text)}</div>
+    <button class="btn sm" data-promote="${t.id}" title="Move to Todo so a developer picks it up">→ Todo</button>
+    <button class="icon-btn x" title="Remove" data-del="${t.id}">×</button></div>`).join('') || '<div class="empty">No ideas parked yet</div>');
+  $$('[data-promote]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.promote}/promote`, {}).then(() => { toast('Moved to Todo'); refresh(); }));
+  $$('#later-list [data-del]').forEach(b => b.onclick = () => confirm('Remove this idea?') && api(`/api/tickets/${b.dataset.del}/delete`, {}).then(refresh));
+}
+
+async function addLater() {
+  const box = $('#later-box'), text = box.value.trim();
+  if (!text || !floorId) return;
+  await api('/api/tickets', { floor_id: floorId, text, kind: 'task', later: true });
+  box.value = ''; toast('Saved for later'); refresh();
+}
+$('#later-add').onclick = addLater;
+$('#later-box').addEventListener('keydown', e => { if (e.key === 'Enter') addLater(); });
+
+// ---------- floating composer ----------
+function togglePop(open = $('#composer-pop').hidden) {
+  $('#composer-pop').hidden = !open; $('#fab').classList.toggle('on', open);
+  if (open) $('#composer').focus();
+}
+$('#fab').onclick = () => togglePop();
+$('#pop-close').onclick = () => togglePop(false);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('#composer-pop').hidden) togglePop(false);
+  if (e.key === 'n' && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName) && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); togglePop(true); }
+});
+
 async function send() {
   const box = $('#composer'), text = box.value.trim();
   if (!text || !floorId) return;
-  const r = await api('/api/tickets', { floor_id: floorId, text, kind: mode });
-  box.value = ''; box.style.height = '';
+  const r = await api('/api/tickets', { floor_id: floorId, text, kind: mode === 'ask' ? 'ask' : 'task', later: mode === 'later' });
+  box.value = '';
+  togglePop(false);
   if (mode === 'ask') { toast('Question sent. An agent is reading the workspace.'); openThread(r.id); return; }
-  toast('Ticket created. The team is on it.');
-  refresh();
+  toast(mode === 'later' ? 'Saved for later' : 'Ticket created. The team is on it.');
+  if (view !== 'board') go('board'); else refresh();
 }
 $('#send').onclick = send;
 $('#composer').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); });
-$('#composer').addEventListener('input', e => { e.target.style.height = ''; e.target.style.height = e.target.scrollHeight + 'px'; });
 
 // ---------- Markdown (small, safe: everything is escaped first) ----------
 function inlineMd(s) {
@@ -295,7 +359,7 @@ const pickedTasks = {};                       // message id -> Set of chosen tas
 $$('#mode-seg button').forEach(b => b.onclick = () => {
   mode = b.dataset.mode;
   $$('#mode-seg button').forEach(x => x.classList.toggle('on', x === b));
-  $('#send').textContent = mode === 'ask' ? 'Ask the team →' : 'Send to team →';
+  $('#send').textContent = mode === 'ask' ? 'Ask the team →' : mode === 'later' ? 'Save for later →' : 'Send to team →';
   renderBoard();
 });
 
