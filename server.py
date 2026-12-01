@@ -295,7 +295,7 @@ class Handler(BaseHTTPRequestHandler):
                 if acct == "main":
                     raise ValueError("The main account can't be removed. Sign it out instead.")
                 if store.one("SELECT 1 FROM floors WHERE claude_account=?", (acct,)):
-                    raise ValueError("Some floors use this account. Switch them first.")
+                    raise ValueError("Some workspaces use this account. Switch them first.")
                 a = store.one("SELECT * FROM claude_accounts WHERE id=?", (acct,))
                 if a:
                     subprocess.run(["claude", "auth", "logout"], capture_output=True, env=engine.claude_env(acct))
@@ -313,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
                 _cache.pop("github", None)
             case ["api", "github", "logout"]:     # remove an account from this computer
                 if store.one("SELECT id FROM floors WHERE gh_account=?", (d["user"],)):
-                    raise ValueError(f"Some floors use @{d['user']}. Switch them to another account first.")
+                    raise ValueError(f"Some workspaces use @{d['user']}. Switch them to another account first.")
                 engine.gh_logout(d["user"])
                 _cache.pop("github", None)
             case _:

@@ -37,7 +37,7 @@
     </nav>
 
     <div>
-      <div class="side-label">Floors <button class="icon-btn" id="add-floor-side" title="Add a floor (project)">+</button></div>
+      <div class="side-label">Workspaces <button class="icon-btn" id="add-floor-side" title="Add a workspace (project)">+</button></div>
       <div class="floors" id="floor-list"></div>
     </div>
 
@@ -54,6 +54,7 @@
   <div class="content">
     <header class="topbar">
       <div>
+        <div class="eyebrow" id="page-eyebrow">A Team</div>
         <h1 id="page-title">Board</h1>
         <div class="sub" id="page-sub"></div>
       </div>
@@ -94,7 +95,7 @@
           <div class="convo-head" id="convo-head"></div>
           <div class="msgs" id="msgs"></div>
           <div class="reply">
-            <textarea class="input" id="ask-box" rows="1" placeholder="Ask anything about this floor…"></textarea>
+            <textarea class="input" id="ask-box" rows="1" placeholder="Ask anything about this workspace…"></textarea>
             <button class="btn primary" id="ask-send">Ask →</button>
           </div>
         </div>
@@ -105,7 +106,7 @@
     <section class="view" id="view-team">
       <div class="stats" id="team-stats"></div>
       <div id="team-floors"></div>
-      <div class="section-title"><h2>Hire an agent</h2><span class="muted small">Add more workers to a floor. More devs = more tickets in parallel.</span></div>
+      <div class="section-title"><h2>Hire an agent</h2><span class="muted small">Add more workers to a workspace. More devs = more tickets in parallel.</span></div>
       <div class="agents">
         <div class="card hire card-pad">
           <form id="hire-form">
@@ -122,7 +123,7 @@
                   <option value="sonnet">Sonnet: balanced</option><option value="opus">Opus: smartest</option>
                 </select></label>
             </div>
-            <label class="f">Floor<select class="input" name="floor_id" id="hire-floor"></select></label>
+            <label class="f">Workspace<select class="input" name="floor_id" id="hire-floor"></select></label>
             <button class="btn primary" type="submit">+ Hire agent</button>
           </form>
         </div>
@@ -146,12 +147,12 @@
       </div>
       <div class="card card-pad" style="margin-top:14px">
         <h3>Tokens per day</h3>
-        <div class="muted small">Last 14 days, all floors</div>
+        <div class="muted small">Last 14 days, all workspaces</div>
         <div id="day-chart"></div>
       </div>
       <div class="two" style="margin-top:14px">
         <div class="card card-pad"><h3>By agent</h3><div id="by-agent"></div></div>
-        <div class="card card-pad"><h3>By floor</h3><div id="by-floor"></div>
+        <div class="card card-pad"><h3>By workspace</h3><div id="by-floor"></div>
           <h3 style="margin-top:20px">By model</h3><div id="by-model"></div>
           <h3 style="margin-top:20px">By Claude account</h3><div id="by-account"></div></div>
       </div>
@@ -162,16 +163,16 @@
       <div class="section-title"><h2>Accounts</h2></div>
       <div class="two" id="accounts"></div>
 
-      <div class="section-title"><h2>Floors</h2><span class="muted small">Each floor is one project (git repo) with its own agents.</span></div>
+      <div class="section-title"><h2>Workspaces</h2><span class="muted small">Each workspace is one project (git repo) with its own agents.</span></div>
       <div class="card" id="floor-settings"></div>
 
-      <div class="section-title" id="add-floor"><h2>Add a floor</h2></div>
+      <div class="section-title" id="add-floor"><h2>Add a workspace</h2></div>
       <div class="card card-pad">
         <div class="tabs" id="add-tabs"><button data-tab="gh" class="on">From GitHub</button><button data-tab="local">Local folder</button></div>
         <div id="tab-gh">
           <div class="muted small">Pick a repo. A Team clones it into <code>a-team/floors/</code>, adds a Dev + Reviewer, and opens real Pull Requests.</div>
           <div style="display:flex;gap:8px;margin-top:12px">
-            <select class="input" id="repo-account" title="GitHub account to use for this floor" style="width:200px;flex:none"></select>
+            <select class="input" id="repo-account" title="GitHub account to use for this workspace" style="width:200px;flex:none"></select>
             <input class="input" id="repo-filter" placeholder="Search your repos, or type owner/repo">
             <button class="btn primary" id="repo-add-typed">Add</button>
           </div>
@@ -181,7 +182,7 @@
           <div class="muted small">A folder on this computer that is already a git repo. If its origin is on GitHub, PRs are used automatically.</div>
           <div style="display:flex;gap:8px;margin-top:12px">
             <input class="input" id="local-path" placeholder="C:\path\to\repo">
-            <button class="btn primary" id="local-add">Add floor</button>
+            <button class="btn primary" id="local-add">Add workspace</button>
           </div>
         </div>
       </div>
