@@ -27,7 +27,9 @@ HEARTBEAT_SECONDS = 3
 MAX_ATTEMPTS = 2
 
 # What each role is allowed to do. Dev can edit files; Reviewer can only read.
-TOOLS = {"dev": "Read,Edit,Write,Glob,Grep", "reviewer": "Read,Glob,Grep"}
+# "ask" = answering your questions: read the repo + look things up on the web, never edit.
+TOOLS = {"dev": "Read,Edit,Write,Glob,Grep", "reviewer": "Read,Glob,Grep",
+         "ask": "Read,Glob,Grep,WebSearch,WebFetch"}
 
 # Live, in-memory view of who is doing what (shown on the Team page)
 busy = {}            # agent_id -> {"ticket": id, "since": ts, "activity": "Editing app.js"}
@@ -98,13 +100,22 @@ def _describe_tool(name, inp):
     }.get(name, f"Using {name}")
 
 
-def run_claude(ticket, agent, prompt, cwd):
+def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None):
+    """role: overrides the agent's role (e.g. 'ask' = read-only).
+    resume: a previous Claude session id, so the agent remembers the conversation.
+    meta: dict that receives {'session_id': ...}."""
+    role = role or agent["role"]
+    tools = TOOLS[role]
     args = ["claude", "-p", "--output-format", "stream-json", "--verbose",
-            "--permission-mode", "acceptEdits", "--allowedTools", TOOLS[agent["role"]]]
+            "--permission-mode", "default" if role == "ask" else "acceptEdits", "--allowedTools", tools]
     if agent.get("model"):
         args += ["--model", agent["model"]]
+    if resume:
+        args += ["--resume", resume]
     log(ticket, "cmd", f"$ claude -p <prompt> --model {agent.get('model') or 'default'} "
-                       f"--allowedTools {TOOLS[agent['role']]}", agent["id"])
+                       f"--allowedTools {tools}" + (" --resume <session>" if resume else ""), agent["id"])
+    agent = dict(agent, role=role)
+    meta = meta if meta is not None else {}
 
     started = time.time()
     p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -114,7 +125,7 @@ def run_claude(ticket, agent, prompt, cwd):
 
     result, model, other = None, agent.get("model"), []
     try:
-        result, model = _read_stream(p, ticket, agent, model, other)
+        result, model = _read_stream(p, ticket, agent, model, other, meta)
     finally:
         if p.poll() is None:
             p.kill()      # never leave an orphan Claude running if something broke
@@ -122,7 +133,7 @@ def run_claude(ticket, agent, prompt, cwd):
     return _record_run(ticket, agent, result, model, started, other)
 
 
-def _read_stream(p, ticket, agent, model, other):
+def _read_stream(p, ticket, agent, model, other, meta):
     result = None
     for line in p.stdout:
         try:
@@ -131,6 +142,8 @@ def _read_stream(p, ticket, agent, model, other):
             other.append(line.strip())
             continue
         t = ev.get("type")
+        if ev.get("session_id"):
+            meta["session_id"] = ev["session_id"]
         if t == "system" and ev.get("subtype") == "init":
             model = ev.get("model", model)
         elif t == "assistant":
@@ -276,6 +289,64 @@ def review_job(agent, ticket):
 
 
 # ----------------------------------------------------------------------------
+# Ask mode: answer a question, never change anything
+# ----------------------------------------------------------------------------
+ASK_INSTRUCTIONS = """You are {name}, an expert on this project, answering questions from its owner.
+You are in READ-ONLY mode: read files and search the web if useful, but never modify anything.
+Answer clearly and concretely in Markdown, referring to real files and code where it helps.
+Keep it focused: short sections and bullet points, not an essay.
+
+If your answer recommends concrete work, END with a section exactly titled
+"## Suggested tasks" containing 1-7 bullet points. Each bullet must be one self-contained
+task a developer could do without further context (start with a verb, mention the files)."""
+
+
+def parse_tasks(text):
+    """Pull the bullet list under '## Suggested tasks' out of an answer."""
+    m = re.search(r"^#+\s*Suggested tasks\s*$(.*?)(?=^#+\s|\Z)", text, re.M | re.S | re.I)
+    if not m:
+        return []
+    tasks = []
+    for line in m.group(1).splitlines():
+        b = re.match(r"^\s*(?:[-*]|\d+[.)])\s+(.*\S)", line)
+        if b:
+            tasks.append(re.sub(r"\*\*(.+?)\*\*", r"\1", b.group(1)).strip())
+    return tasks[:7]
+
+
+def ask_job(agent, ticket):
+    floor = store.one("SELECT * FROM floors WHERE id=?", (ticket["floor_id"],))
+    aid = agent["id"]
+    try:
+        msgs = store.q("SELECT * FROM messages WHERE ticket_id=? ORDER BY id", (ticket["id"],))
+        question = msgs[-1]["text"] if msgs else ticket["text"]
+        log(ticket, "info", f"{agent['name']} is answering: {question[:80]}", aid)
+        meta = {}
+        intro = ASK_INSTRUCTIONS.format(name=agent["name"])
+        answer = None
+        if ticket["session_id"]:
+            try:   # follow-up: continue the same Claude session, so it remembers everything
+                answer = run_claude(ticket, agent, question, floor["path"], role="ask",
+                                    resume=ticket["session_id"], meta=meta)
+            except StepError:
+                log(ticket, "info", "Couldn't resume the earlier session. Starting fresh with the history.", aid)
+        if answer is None:
+            history = "\n\n".join(f"{'OWNER' if m['who'] == 'you' else 'YOU'}: {m['text']}" for m in msgs[:-1])
+            prompt = intro + (f"\n\nConversation so far:\n{history}" if history else "") + f"\n\nQUESTION:\n{question}"
+            answer = run_claude(ticket, agent, prompt, floor["path"], role="ask", meta=meta)
+
+        store.ex("INSERT INTO messages (ticket_id, who, agent_id, text, tasks, ts) VALUES (?,?,?,?,?,?)",
+                 (ticket["id"], "agent", aid, answer, json.dumps(parse_tasks(answer)), time.time()))
+        update_ticket(ticket["id"], status="answered", session_id=meta.get("session_id") or ticket["session_id"])
+        log(ticket, "ok", f"{agent['name']} answered T-{ticket['id']}", aid)
+    except Exception as e:
+        log(ticket, "err", str(e), aid)
+        store.ex("INSERT INTO messages (ticket_id, who, agent_id, text, ts) VALUES (?,?,?,?,?)",
+                 (ticket["id"], "agent", aid, f"⚠ I couldn't answer that: {e}", time.time()))
+        update_ticket(ticket["id"], status="answered")
+
+
+# ----------------------------------------------------------------------------
 # The human gate
 # ----------------------------------------------------------------------------
 def deploy(ticket_id):
@@ -324,6 +395,12 @@ def heartbeat(is_logged_in):
                                     WHERE a.enabled=1 AND f.state='ready' ORDER BY a.id""")
                 for a in agents:
                     if a["id"] in busy:
+                        continue
+                    # questions first: they're quick and you're waiting for the answer
+                    t = store.claim(a["floor_id"], "todo", "answering", a["id"], kind="ask")
+                    if t:
+                        busy[a["id"]] = {"ticket": t["id"], "since": time.time(), "activity": "Thinking…"}
+                        threading.Thread(target=_work, args=(a, t, ask_job), daemon=True).start()
                         continue
                     if a["role"] == "dev":
                         t, job = store.claim(a["floor_id"], "todo", "in_progress", a["id"]), dev_job

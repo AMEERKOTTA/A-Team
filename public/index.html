@@ -22,6 +22,9 @@
       <button class="nav-item" data-view="board">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="10" rx="1.5"/><rect x="17" y="4" width="4" height="13" rx="1.5"/></svg>
         Board <span class="count" id="nav-deploy" hidden></span></button>
+      <button class="nav-item" data-view="ask">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12z"/></svg>
+        Ask <span class="count" id="nav-ask" hidden></span></button>
       <button class="nav-item" data-view="team">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><circle cx="17" cy="9" r="2.5"/><path d="M17 14c2.4 0 4 1.6 4.5 4.5"/></svg>
         Team <span class="count" id="nav-working" hidden></span></button>
@@ -65,6 +68,8 @@
         <div class="avatar" style="background:linear-gradient(135deg,var(--accent),var(--accent-2))">You</div>
         <textarea class="input" id="composer" rows="1" placeholder="What should the team build?"></textarea>
         <div style="text-align:right">
+          <div class="seg mode-seg" id="mode-seg" title="Task: agents change code and open a PR. Ask: an agent just answers, nothing is changed.">
+            <button data-mode="task" class="on">🛠 Task</button><button data-mode="ask">💬 Ask</button></div>
           <div class="hint">Ctrl + Enter</div>
           <button class="btn primary" id="send">Send to team →</button>
         </div>
@@ -74,6 +79,24 @@
         <div class="card logcard">
           <div class="head"><span class="status-dot"></span>Live activity <span class="spacer" style="flex:1"></span><span class="faint small" id="log-floor"></span></div>
           <div class="log" id="log"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ASK -->
+    <section class="view" id="view-ask">
+      <div class="ask-wrap">
+        <div class="card threads">
+          <div class="threads-head"><b>Questions</b><button class="btn sm primary" id="new-q">+ New</button></div>
+          <div id="thread-list"></div>
+        </div>
+        <div class="card convo">
+          <div class="convo-head" id="convo-head"></div>
+          <div class="msgs" id="msgs"></div>
+          <div class="reply">
+            <textarea class="input" id="ask-box" rows="1" placeholder="Ask anything about this floor…"></textarea>
+            <button class="btn primary" id="ask-send">Ask →</button>
+          </div>
         </div>
       </div>
     </section>

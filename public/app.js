@@ -87,6 +87,7 @@ function render() {
   renderSidebar(); renderTopbar();
   if (view === 'board') renderBoard();
   if (view === 'team') renderTeam();
+  if (view === 'ask') renderAsk();
   if (view === 'settings') renderSettings();
 }
 
@@ -108,6 +109,8 @@ function renderSidebar() {
 
   const working = S.agents.filter(a => a.busy).length;
   $('#nav-working').hidden = !working; $('#nav-working').textContent = working + ' working';
+  const asking = S.tickets.filter(t => t.kind === 'ask' && t.status !== 'answered').length;
+  $('#nav-ask').hidden = !asking; $('#nav-ask').textContent = asking + ' thinking';
   const waiting = S.tickets.filter(t => t.status === 'awaiting_deploy').length;
   $('#nav-deploy').hidden = !waiting; $('#nav-deploy').textContent = waiting + ' to deploy';
 }
@@ -130,14 +133,15 @@ function planMeters(plan, big) {
 
 function renderTopbar() {
   const f = S.floors.find(x => x.id === floorId);
-  const titles = { board: f ? f.name : 'Board', team: 'Team', usage: 'Usage', settings: 'Settings' };
+  const titles = { board: f ? f.name : 'Board', ask: f ? `Ask · ${f.name}` : 'Ask', team: 'Team', usage: 'Usage', settings: 'Settings' };
   $('#page-title').textContent = titles[view];
   let sub = '';
   if (view === 'board' && f) {
     sub = `<span>⎇ ${esc(f.main_branch)}</span>` +
       (f.github ? `<a href="https://github.com/${esc(f.github)}" target="_blank">github.com/${esc(f.github)}</a>` : '<span class="pill">local only</span>') +
       `<span>${S.agents.filter(a => a.floor_id === f.id).length} agents</span>`;
-  } else if (view === 'team') sub = 'Who is on each floor and what they are doing right now';
+  } else if (view === 'ask') sub = 'Questions are answered read-only: no branches, no PRs';
+  else if (view === 'team') sub = 'Who is on each floor and what they are doing right now';
   else if (view === 'usage') sub = 'Tokens, cost and plan limits across the whole team';
   else if (view === 'settings') sub = 'Accounts, floors and appearance';
   setHTML($('#page-sub'), sub);
@@ -189,10 +193,12 @@ function renderBoard() {
   if (f && !S.agents.some(a => a.floor_id === f.id && a.enabled && a.role === 'dev'))
     banners += `<div class="banner warn">No active developer on this floor. Tickets will wait.<button class="btn sm" onclick="go('team')">Hire one</button></div>`;
   setHTML($('#board-banners'), banners);
-  $('#composer').placeholder = f ? `What should the team build on ${f.name}?` : 'Add a floor first';
+  $('#composer').placeholder = !f ? 'Add a floor first'
+    : mode === 'ask' ? `Ask a question about ${f.name}. An agent answers, nothing gets changed`
+    : `What should the team build on ${f.name}?`;
 
   setHTML($('#board'), COLS.map(c => {
-    const ts = S.tickets.filter(t => c.has.includes(t.status));
+    const ts = S.tickets.filter(t => t.kind !== 'ask' && c.has.includes(t.status));
     return `<div class="col"><div class="col-head"><span class="dot" style="background:${c.color}"></span>${c.title}<span class="n">${ts.length}</span></div>
       ${ts.map(ticketCard).join('') || '<div class="empty">Nothing here</div>'}</div>`;
   }).join(''));
@@ -218,13 +224,167 @@ function renderBoard() {
 async function send() {
   const box = $('#composer'), text = box.value.trim();
   if (!text || !floorId) return;
-  await api('/api/tickets', { floor_id: floorId, text });
-  box.value = ''; box.style.height = ''; toast('Ticket created. The team is on it.');
+  const r = await api('/api/tickets', { floor_id: floorId, text, kind: mode });
+  box.value = ''; box.style.height = '';
+  if (mode === 'ask') { toast('Question sent. An agent is reading the floor.'); openThread(r.id); return; }
+  toast('Ticket created. The team is on it.');
   refresh();
 }
 $('#send').onclick = send;
 $('#composer').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); });
 $('#composer').addEventListener('input', e => { e.target.style.height = ''; e.target.style.height = e.target.scrollHeight + 'px'; });
+
+// ---------- Markdown (small, safe: everything is escaped first) ----------
+function inlineMd(s) {
+  return esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^*])\*(?!\s)(.+?)\*(?!\*)/g, '$1<i>$2</i>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+}
+function md(src) {
+  const lines = String(src || '').replace(/\r/g, '').split('\n');
+  let out = '', i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^```/.test(l)) {                                   // code block
+      const code = []; i++;
+      while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
+      i++; out += `<pre><code>${esc(code.join('\n'))}</code></pre>`; continue;
+    }
+    let m;
+    if ((m = l.match(/^(#{1,6})\s+(.*)/))) { out += `<h${Math.min(m[1].length, 4)}>${inlineMd(m[2])}</h${Math.min(m[1].length, 4)}>`; i++; continue; }
+    if (/^\s*([-*_])\1{2,}\s*$/.test(l)) { out += '<hr>'; i++; continue; }
+    if (/^\s*\|.*\|\s*$/.test(l) && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] || '')) {   // table
+      const row = r => r.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+      const head = row(l); i += 2; let body = '';
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) body += '<tr>' + row(lines[i++]).map(c => `<td>${inlineMd(c)}</td>`).join('') + '</tr>';
+      out += `<table><tr>${head.map(c => `<th>${inlineMd(c)}</th>`).join('')}</tr>${body}</table>`; continue;
+    }
+    if (/^\s*>/.test(l)) {
+      const q = []; while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, ''));
+      out += `<blockquote>${md(q.join('\n'))}</blockquote>`; continue;
+    }
+    if (/^\s*([-*+]|\d+[.)])\s+/.test(l)) {                // list
+      const ordered = /^\s*\d/.test(l), items = [];
+      while (i < lines.length && (/^\s*([-*+]|\d+[.)])\s+/.test(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length))) {
+        const it = lines[i++];
+        if (/^\s*([-*+]|\d+[.)])\s+/.test(it)) items.push(it.replace(/^\s*([-*+]|\d+[.)])\s+/, ''));
+        else items[items.length - 1] += ' ' + it.trim();
+      }
+      out += `<${ordered ? 'ol' : 'ul'}>${items.map(x => `<li>${inlineMd(x)}</li>`).join('')}</${ordered ? 'ol' : 'ul'}>`; continue;
+    }
+    if (!l.trim()) { i++; continue; }
+    const p = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|```|\s*([-*+]|\d+[.)])\s|\s*>|\s*\|)/.test(lines[i])) p.push(lines[i++]);
+    if (!p.length) p.push(lines[i++]);
+    out += `<p>${p.map(inlineMd).join('<br>')}</p>`;
+  }
+  return out;
+}
+
+// ---------- ASK ----------
+let mode = 'task', thread = +localStorage.getItem('thread') || null;
+const pickedTasks = {};                       // message id -> Set of chosen task indexes
+
+$$('#mode-seg button').forEach(b => b.onclick = () => {
+  mode = b.dataset.mode;
+  $$('#mode-seg button').forEach(x => x.classList.toggle('on', x === b));
+  $('#send').textContent = mode === 'ask' ? 'Ask the team →' : 'Send to team →';
+  renderBoard();
+});
+
+function openThread(id) { thread = id; localStorage.setItem('thread', id || ''); go('ask'); }
+
+function renderAsk() {
+  const asks = S.tickets.filter(t => t.kind === 'ask').sort((a, b) => b.updated - a.updated);
+  if (thread && !asks.find(t => t.id === thread)) thread = null;
+  setHTML($('#thread-list'), asks.map(t => {
+    const n = S.messages.filter(m => m.ticket_id === t.id && m.who === 'you').length;
+    const thinking = t.status !== 'answered';
+    return `<div class="thread ${t.id === thread ? 'active' : ''}" data-thread="${t.id}">
+      <div class="q">${esc(t.text)}</div>
+      <div class="m">${thinking ? '<span class="pill warn">thinking…</span>' : '<span class="pill ok">answered</span>'}
+        ${n > 1 ? `<span>${n} questions</span>` : ''}<span style="margin-left:auto">${new Date(t.updated * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' })}</span></div></div>`;
+  }).join('') || '<div class="empty" style="margin:8px">No questions yet</div>');
+  $$('[data-thread]').forEach(el => el.onclick = () => openThread(+el.dataset.thread));
+
+  const f = S.floors.find(x => x.id === floorId);
+  const t = asks.find(x => x.id === thread);
+  const box = $('#ask-box'), btn = $('#ask-send');
+
+  if (!t) {
+    setHTML($('#convo-head'), `<span class="t">New question</span><span class="faint small">read-only · nothing in ${esc(f?.name || 'the floor')} gets changed</span>`);
+    const ex = ['How do we improve this project? Give me the top 5 ideas.', 'Explain how this codebase is structured, for a beginner.',
+      'What are the biggest risks or bugs you can see?', 'What would it take to add a mobile-friendly view?'];
+    setHTML($('#msgs'), `<div class="welcome"><div class="logo" style="margin:0 auto;width:44px;height:44px;font-size:22px">?</div>
+      <h2>Ask the team anything</h2>
+      <div>An agent reads <b>${esc(f?.name || 'this floor')}</b> (and the web if needed) and answers. No code changes, no PR.
+        If it suggests work, you can turn it into tasks with one click.</div>
+      <div class="examples">${ex.map(e => `<button data-ex="${esc(e)}">${esc(e)}</button>`).join('')}</div></div>`);
+    $$('[data-ex]').forEach(b => b.onclick = () => { box.value = b.dataset.ex; box.focus(); });
+    box.disabled = btn.disabled = false; box.placeholder = 'Ask anything about this floor…'; btn.textContent = 'Ask →';
+    return;
+  }
+
+  const agent = S.agents.find(a => a.id === t.agent_id);
+  const thinking = t.status !== 'answered';
+  setHTML($('#convo-head'), `<span class="t">${esc(t.text)}</span>
+    ${thinking ? '<span class="pill warn">thinking…</span>' : '<span class="pill ok">answered</span>'}
+    <button class="icon-btn" title="Delete conversation" data-delthread="${t.id}">🗑</button>`);
+  const del = $('[data-delthread]');
+  if (del) del.onclick = () => confirm('Delete this conversation?') && api(`/api/tickets/${t.id}/delete`, {}).then(() => { thread = null; refresh(); });
+
+  const msgs = S.messages.filter(m => m.ticket_id === t.id);
+  let html = msgs.map(m => {
+    if (m.who === 'you') return `<div class="msg you">${avatar('You')}<div class="bubble">${esc(m.text)}</div></div>`;
+    const picked = pickedTasks[m.id] || new Set();
+    const open = m.tasks.filter(x => !x.ticket).length;
+    const tasks = m.tasks.length ? `<div class="tasks-box"><div class="hd">✨ Suggested tasks: tick the ones you want</div>
+      ${m.tasks.map((x, i) => `<label>${x.ticket ? '<input type="checkbox" checked disabled>' : `<input type="checkbox" data-pick="${m.id}:${i}" ${picked.has(i) ? 'checked' : ''}>`}
+        <span>${inlineMd(x.text)}</span>${x.ticket ? `<span class="made">→ T-${x.ticket}</span>` : ''}</label>`).join('')}
+      ${open ? `<button class="btn primary sm" data-make="${m.id}" ${picked.size ? '' : 'disabled'}>Create ${picked.size || ''} task${picked.size === 1 ? '' : 's'} for the developers</button>` : ''}</div>` : '';
+    return `<div class="msg agent">${avatar(m.agent_name || 'Agent')}<div style="min-width:0"><div class="who">${esc(m.agent_name || 'Agent')}</div>
+      <div class="bubble md">${md(m.tasks.length ? m.text.replace(/^#+\s*Suggested tasks\s*$[\s\S]*?(?=^#+\s|(?![\s\S]))/im, '') : m.text)}${tasks}</div></div></div>`;
+  }).join('');
+  if (thinking) html += `<div class="msg agent">${avatar(agent?.name || 'Agent', '', 'on')}<div><div class="who">${esc(agent?.name || 'Waiting for a free agent')}</div>
+    <div class="bubble"><span class="typing"><i></i><i></i><i></i></span> <span class="muted small">${esc(agent?.busy?.ticket === t.id ? agent.busy.activity : 'Queued…')}</span></div></div></div>`;
+
+  const el = $('#msgs'), atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 40, changed = el._html !== html;
+  setHTML(el, html);
+  if (changed && (atBottom || el._thread !== t.id)) el.scrollTop = el.scrollHeight;
+  el._thread = t.id;
+
+  $$('[data-pick]').forEach(c => c.onchange = () => {
+    const [mid, i] = c.dataset.pick.split(':').map(Number);
+    const s = pickedTasks[mid] = pickedTasks[mid] || new Set();
+    c.checked ? s.add(i) : s.delete(i); c.blur(); el._html = null; renderAsk();
+  });
+  $$('[data-make]').forEach(b => b.onclick = async () => {
+    const mid = +b.dataset.make, idx = [...(pickedTasks[mid] || [])];
+    b.disabled = true;
+    const r = await api(`/api/messages/${mid}/create_tasks`, { indexes: idx });
+    delete pickedTasks[mid];
+    toast(`${r.created.length} task${r.created.length === 1 ? '' : 's'} added to the board`); refresh();
+  });
+
+  box.disabled = btn.disabled = thinking;
+  box.placeholder = thinking ? 'Waiting for the answer…' : 'Ask a follow-up… (it remembers this conversation)';
+  btn.textContent = 'Reply →';
+}
+
+async function askSend() {
+  const box = $('#ask-box'), text = box.value.trim();
+  if (!text || !floorId) return;
+  if (thread) await api(`/api/tickets/${thread}/reply`, { text });
+  else { const r = await api('/api/tickets', { floor_id: floorId, text, kind: 'ask' }); thread = r.id; localStorage.setItem('thread', r.id); }
+  box.value = ''; box.style.height = '';
+  refresh();
+}
+$('#ask-send').onclick = askSend;
+$('#ask-box').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); askSend(); } });
+$('#ask-box').addEventListener('input', e => { e.target.style.height = ''; e.target.style.height = e.target.scrollHeight + 'px'; });
+$('#new-q').onclick = () => { thread = null; localStorage.setItem('thread', ''); renderAsk(); $('#ask-box').focus(); };
 
 // ---------- TEAM ----------
 function renderTeam() {

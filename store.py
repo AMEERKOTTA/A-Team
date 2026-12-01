@@ -73,6 +73,15 @@ CREATE TABLE IF NOT EXISTS logs (
     ts        REAL, kind TEXT, text TEXT
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS messages (       -- the conversation of an "Ask" ticket
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id INTEGER NOT NULL,
+    who       TEXT NOT NULL,                -- you | agent
+    agent_id  INTEGER,
+    text      TEXT NOT NULL,
+    tasks     TEXT,                         -- JSON list of suggested tasks the agent proposed
+    ts        REAL
+);
 """
 
 
@@ -98,6 +107,11 @@ def init():
         cols = [r[1] for r in _conn.execute("PRAGMA table_info(floors)")]
         if "gh_account" not in cols:   # which GitHub account this floor uses
             _conn.execute("ALTER TABLE floors ADD COLUMN gh_account TEXT")
+        tcols = [r[1] for r in _conn.execute("PRAGMA table_info(tickets)")]
+        if "kind" not in tcols:        # task = change code, ask = just answer
+            _conn.execute("ALTER TABLE tickets ADD COLUMN kind TEXT NOT NULL DEFAULT 'task'")
+        if "session_id" not in tcols:  # Claude session, so follow-up questions keep context
+            _conn.execute("ALTER TABLE tickets ADD COLUMN session_id TEXT")
     if not kv_get("seeded"):           # only ever seed a brand-new database
         if not q("SELECT id FROM floors"):
             seed()
@@ -106,6 +120,7 @@ def init():
     ex("UPDATE tickets SET status='todo' WHERE status='in_progress'")
     ex("UPDATE tickets SET status='review' WHERE status='reviewing'")
     ex("UPDATE tickets SET status='awaiting_deploy' WHERE status='deploying'")
+    ex("UPDATE tickets SET status='todo' WHERE status='answering'")
 
 
 def seed():
@@ -143,12 +158,12 @@ def update_ticket(tid, **fields):
     ex(f"UPDATE tickets SET {sets} WHERE id=?", (*fields.values(), tid))
 
 
-def claim(floor_id, from_status, to_status, agent_id):
+def claim(floor_id, from_status, to_status, agent_id, kind="task"):
     """Atomically take the oldest ticket in `from_status` so two agents never grab the same one."""
     with _lock:
         row = _conn.execute(
-            "SELECT * FROM tickets WHERE floor_id=? AND status=? ORDER BY id LIMIT 1",
-            (floor_id, from_status)).fetchone()
+            "SELECT * FROM tickets WHERE floor_id=? AND status=? AND kind=? ORDER BY id LIMIT 1",
+            (floor_id, from_status, kind)).fetchone()
         if not row:
             return None
         _conn.execute("UPDATE tickets SET status=?, agent_id=?, updated=? WHERE id=?",

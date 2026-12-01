@@ -68,7 +68,7 @@ def open_console(args):
 # ----------------------------------------------------------------------------
 def state(floor_id):
     floors = store.q("""SELECT f.*,
-        (SELECT COUNT(*) FROM tickets t WHERE t.floor_id=f.id AND t.status NOT IN ('done')) AS open_tickets
+        (SELECT COUNT(*) FROM tickets t WHERE t.floor_id=f.id AND t.status NOT IN ('done','answered')) AS open_tickets
         FROM floors f ORDER BY f.id""")
     agents = store.q("""SELECT a.*, f.name AS floor_name,
         (SELECT COUNT(DISTINCT r.ticket_id) FROM runs r WHERE r.agent_id=a.id AND r.ok=1) AS tickets_worked,
@@ -83,9 +83,13 @@ def state(floor_id):
         FROM tickets t LEFT JOIN agents a ON a.id=t.agent_id
         WHERE t.floor_id=? ORDER BY t.id""", (floor_id,))
     logs = store.q("SELECT * FROM logs WHERE floor_id=? ORDER BY id DESC LIMIT 250", (floor_id,))[::-1]
+    messages = store.q("""SELECT m.*, a.name AS agent_name FROM messages m LEFT JOIN agents a ON a.id=m.agent_id
+        WHERE m.ticket_id IN (SELECT id FROM tickets WHERE floor_id=? AND kind='ask') ORDER BY m.id""", (floor_id,))
+    for m in messages:
+        m["tasks"] = [t if isinstance(t, dict) else {"text": t} for t in json.loads(m["tasks"] or "[]")]
     return {
         "now": time.time(),
-        "floors": floors, "agents": agents, "tickets": tickets, "logs": logs,
+        "floors": floors, "agents": agents, "tickets": tickets, "logs": logs, "messages": messages,
         "claude": claude_account(), "github": github_account(),
         "plan": store.kv_get("plan_limits"),
     }
@@ -171,17 +175,47 @@ class Handler(BaseHTTPRequestHandler):
                 text = (d.get("text") or "").strip()
                 if not text:
                     raise ValueError("Write a task first")
-                now = time.time()
-                tid = store.ex("INSERT INTO tickets (floor_id, text, created, updated) VALUES (?,?,?,?)",
-                               (int(d["floor_id"]), text, now, now))
-                store.log({"id": tid, "floor_id": int(d["floor_id"])}, "me", f'You: "{text}"')
+                now, kind = time.time(), ("ask" if d.get("kind") == "ask" else "task")
+                tid = store.ex("INSERT INTO tickets (floor_id, text, kind, created, updated) VALUES (?,?,?,?,?)",
+                               (int(d["floor_id"]), text, kind, now, now))
+                if kind == "ask":
+                    store.ex("INSERT INTO messages (ticket_id, who, text, ts) VALUES (?,?,?,?)", (tid, "you", text, now))
+                store.log({"id": tid, "floor_id": int(d["floor_id"])}, "me",
+                          ("You asked: " if kind == "ask" else "You: ") + f'"{text}"')
                 return {"id": tid}
+            case ["api", "tickets", tid, "reply"]:          # follow-up question in an Ask thread
+                text = (d.get("text") or "").strip()
+                t = store.one("SELECT * FROM tickets WHERE id=? AND kind='ask'", (int(tid),))
+                if not t or not text:
+                    raise ValueError("Write a message first")
+                if t["status"] != "answered":
+                    raise ValueError("Wait for the current answer first")
+                store.ex("INSERT INTO messages (ticket_id, who, text, ts) VALUES (?,?,?,?)", (t["id"], "you", text, time.time()))
+                store.update_ticket(t["id"], status="todo")
+                store.log(t, "me", f'You asked: "{text}"')
+            case ["api", "messages", mid, "create_tasks"]:  # "Turn into tasks" on an answer
+                m = store.one("SELECT m.*, t.floor_id FROM messages m JOIN tickets t ON t.id=m.ticket_id WHERE m.id=?", (int(mid),))
+                if not m:
+                    raise ValueError("Message not found")
+                tasks = [t if isinstance(t, dict) else {"text": t} for t in json.loads(m["tasks"] or "[]")]
+                made = []
+                for i in d.get("indexes", []):
+                    if 0 <= i < len(tasks) and not tasks[i].get("ticket"):
+                        now = time.time()
+                        tid = store.ex("INSERT INTO tickets (floor_id, text, kind, created, updated) VALUES (?,?,?,?,?)",
+                                       (m["floor_id"], tasks[i]["text"], "task", now, now))
+                        tasks[i]["ticket"] = tid
+                        made.append(tid)
+                        store.log({"id": tid, "floor_id": m["floor_id"]}, "me", f'Task from answer: "{tasks[i]["text"][:100]}"')
+                store.ex("UPDATE messages SET tasks=? WHERE id=?", (json.dumps(tasks), m["id"]))
+                return {"created": made}
             case ["api", "tickets", tid, "deploy"]:
                 threading.Thread(target=engine.deploy, args=(int(tid),), daemon=True).start()
             case ["api", "tickets", tid, "retry"]:
                 store.ex("UPDATE tickets SET status='todo', attempts=0 WHERE id=? AND status='failed'", (int(tid),))
             case ["api", "tickets", tid, "delete"]:
-                store.ex("DELETE FROM tickets WHERE id=? AND status IN ('todo','failed','done')", (int(tid),))
+                store.ex("DELETE FROM tickets WHERE id=? AND status IN ('todo','failed','done','answered')", (int(tid),))
+                store.ex("DELETE FROM messages WHERE ticket_id=? AND ticket_id NOT IN (SELECT id FROM tickets)", (int(tid),))
             # --- agents ---
             case ["api", "agents"]:
                 name = (d.get("name") or "").strip()
