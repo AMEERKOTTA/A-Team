@@ -432,9 +432,70 @@ def deploy(ticket_id):
                     log(t, "info", out[-800:])
         update_ticket(t["id"], status="done")
         log(t, "ok", f"T-{t['id']} shipped to {floor['main_branch']} ✔")
+        if is_self_floor(floor):
+            try:
+                self_update(floor, t)
+            except StepError:
+                pass   # already logged; the ticket itself shipped fine
     except Exception as e:
         log(t, "err", "Deploy failed: " + str(e))
         update_ticket(t["id"], status="awaiting_deploy")
+
+
+# ----------------------------------------------------------------------------
+# Self-update: when the team ships a change to A Team itself, apply it to the
+# running app (pull the code, and restart if server code changed).
+# ----------------------------------------------------------------------------
+def _repo_slug(url):
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(\.git)?/?$", url or "")
+    return m.group(1).lower() if m else None
+
+
+def is_self_floor(floor):
+    """Is this workspace the repo A Team itself runs from?"""
+    if not floor.get("github") or not (HERE / ".git").exists():
+        return False
+    origin = subprocess.run(["git", "remote", "get-url", "origin"], cwd=HERE,
+                            capture_output=True, text=True).stdout.strip()
+    return _repo_slug(origin) == floor["github"].lower()
+
+
+def app_version():
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=HERE, capture_output=True, text=True).stdout.strip()
+
+
+def self_floor():
+    return next((f for f in store.q("SELECT * FROM floors") if is_self_floor(f)), None)
+
+
+def self_update(floor=None, t=None):
+    """Returns a short status message. t (a ticket) only decides where the log lines go."""
+    floor = floor or self_floor() or {}
+    try:
+        old = app_version()
+        sh(["git", "pull", "--ff-only"], HERE, t, account=floor.get("gh_account"))
+        new = app_version()
+        if old == new:
+            return "A Team is already up to date"
+        changed = sh(["git", "diff", "--name-only", old, new], HERE, show=False).splitlines()
+        store.kv_set("app_version", new)          # open dashboards see this and reload
+        log(t, "ok", f"A Team updated itself to {new[:7]} ({len(changed)} files)")
+        if any(f.endswith(".py") for f in changed):
+            log(t, "info", "Server code changed. Restarting A Team in 3 seconds…")
+            threading.Timer(3, restart_self).start()
+            return f"Updated to {new[:7]}. Restarting…"
+        return f"Updated to {new[:7]}"
+    except Exception as e:
+        log(t, "err", f"Couldn't update the running A Team: {e}. "
+                      f"Run `git pull` in the a-team folder and restart.")
+        raise StepError(f"Update failed: {e}")
+
+
+def restart_self():
+    """Replace this process with a fresh copy of itself (new code, same arguments)."""
+    import sys
+    print("Restarting to load new code…", flush=True)
+    os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
 # ----------------------------------------------------------------------------

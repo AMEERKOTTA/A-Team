@@ -74,10 +74,22 @@ function pickFloor(id) {
 }
 
 // ---------- polling ----------
+let loadedVersion = null, reloading = false;
+$('#self-update').onclick = async e => {
+  const b = e.currentTarget; b.disabled = true; b.textContent = 'Checking…';
+  try { const r = await api('/api/system/update', {}); toast(r.message); }
+  finally { b.disabled = false; b.textContent = '⟳ Update A Team'; }
+};
 async function refresh() {
   try { S = await api('/api/state?floor=' + floorId); }
   catch { return; }
   clockSkew = Date.now() / 1000 - S.now;
+  // A Team updated itself (a deploy to its own repo): reload to show the new version
+  if (S.app_version && loadedVersion && S.app_version !== loadedVersion && !reloading) {
+    reloading = true; toast('✨ A Team was updated. Reloading…'); setTimeout(() => location.reload(), 1500);
+  }
+  loadedVersion = loadedVersion || S.app_version;
+  $('#app-version').textContent = (S.app_version || '').slice(0, 7) || 'unknown';
   if (!S.floors.find(f => f.id === floorId) && S.floors.length) { floorId = S.floors[0].id; localStorage.setItem('floor', floorId); }
   render();
 }

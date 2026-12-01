@@ -108,6 +108,7 @@ def state(floor_id):
         m["tasks"] = [t if isinstance(t, dict) else {"text": t} for t in json.loads(m["tasks"] or "[]")]
     return {
         "now": time.time(),
+        "app_version": store.kv_get("app_version"),   # changes when A Team updates itself
         "floors": floors, "agents": agents, "tickets": tickets, "logs": logs, "messages": messages,
         "claude": claude_account(), "claude_accounts": claude_accounts(), "github": github_account(),
         "floor_claude": engine.floor_claude(floor_id) if floor_id else engine.default_claude(),
@@ -307,6 +308,8 @@ class Handler(BaseHTTPRequestHandler):
                         store.kv_set("claude_default", "main")
                     shutil.rmtree(a["config_dir"], ignore_errors=True)   # delete its saved login
                 _cache.pop("claude:" + acct, None)
+            case ["api", "system", "update"]:     # pull the latest A Team from GitHub (+ restart if needed)
+                return {"message": engine.self_update()}
             case ["api", "github", "login"]:      # also used to ADD another account
                 open_console(["gh", "auth", "login", "--hostname", "github.com", "--web",
                               "--git-protocol", "https", "--skip-ssh-key"])
@@ -335,4 +338,13 @@ if __name__ == "__main__":
     threading.Thread(target=engine.heartbeat,
                      args=(lambda acct: claude_status(acct).get("loggedIn", False),), daemon=True).start()
     print(f"A Team running on http://localhost:{PORT}")
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    store.kv_set("app_version", engine.app_version())
+    for attempt in range(20):   # after a self-restart the old process may still hold the port briefly
+        try:
+            httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+            break
+        except OSError:
+            time.sleep(0.5)
+    else:
+        raise SystemExit(f"Port {PORT} is busy")
+    httpd.serve_forever()
