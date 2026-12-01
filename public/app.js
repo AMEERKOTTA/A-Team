@@ -70,7 +70,7 @@ $('#add-floor-side').onclick = () => { go('settings'); setTimeout(() => $('#add-
 function pickFloor(id) {
   floorId = id; localStorage.setItem('floor', id);
   lastLogId = 0; logFloor = null;
-  if (view !== 'board') go('board'); else refresh();
+  if (!['board', 'timeline'].includes(view)) go('board'); else refresh();
 }
 
 // ---------- polling ----------
@@ -98,6 +98,7 @@ function render() {
   if (!S) return;
   renderSidebar(); renderTopbar();
   if (view === 'board') renderBoard();
+  if (view === 'timeline') { renderTimeline(); renderLater(); }
   if (view === 'team') renderTeam();
   if (view === 'ask') renderAsk();
   if (view === 'settings') renderSettings();
@@ -148,15 +149,16 @@ function planMeters(plan, big) {
 
 function renderTopbar() {
   const f = S.floors.find(x => x.id === floorId);
-  const titles = { board: f ? f.name : 'Board', ask: f ? `Ask · ${f.name}` : 'Ask', team: 'Team', usage: 'Usage', settings: 'Settings' };
+  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `Ask · ${f.name}` : 'Ask', team: 'Team', usage: 'Usage', settings: 'Settings' };
   $('#page-title').textContent = titles[view];
-  $('#page-eyebrow').textContent = f && (view === 'board' || view === 'ask') ? 'Workspace' : 'A Team';
+  $('#page-eyebrow').textContent = f && ['board', 'timeline', 'ask'].includes(view) ? 'Workspace' : 'A Team';
   let sub = '';
   if (view === 'board' && f) {
     sub = `<span>⎇ ${esc(f.main_branch)}</span>` +
       (f.github ? `<a href="https://github.com/${esc(f.github)}" target="_blank">github.com/${esc(f.github)}</a>` : '<span class="pill">local only</span>') +
       `<span>${S.agents.filter(a => a.floor_id === f.id).length} agents</span>`;
-  } else if (view === 'ask') sub = 'Questions are answered read-only: no branches, no PRs';
+  } else if (view === 'timeline') sub = 'What the team shipped, from the tickets marked done, and ideas parked for later';
+  else if (view === 'ask') sub = 'Questions are answered read-only: no branches, no PRs';
   else if (view === 'team') sub = 'Who is in each workspace and what they are doing right now';
   else if (view === 'usage') sub = 'Tokens, cost and plan limits across the whole team';
   else if (view === 'settings') sub = 'Accounts, workspaces and appearance';
@@ -215,7 +217,6 @@ function renderBoard() {
     : mode === 'later' ? `An idea for ${f.name} to consider later. Agents won't start it yet`
     : `What should the team build on ${f.name}?`;
   $('#pop-floor').textContent = f?.name || '';
-  renderTimeline(); renderLater();
 
   setHTML($('#board'), COLS.map(c => {
     const ts = S.tickets.filter(t => t.kind !== 'ask' && c.has.includes(t.status));
@@ -310,7 +311,8 @@ async function send() {
   togglePop(false);
   if (mode === 'ask') { toast('Question sent. An agent is reading the workspace.'); openThread(r.id); return; }
   toast(mode === 'later' ? 'Saved for later' : 'Ticket created. The team is on it.');
-  if (view !== 'board') go('board'); else refresh();
+  const target = mode === 'later' ? 'timeline' : 'board';
+  if (view !== target) go(target); else refresh();
 }
 $('#send').onclick = send;
 $('#composer').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); });
