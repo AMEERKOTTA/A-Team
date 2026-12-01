@@ -521,7 +521,7 @@ function renderTeam() {
           : a.enabled ? '<span class="muted">Idle · waiting for a ticket</span>' : '<span class="faint">Paused</span>';
         return `<div class="card agent ${a.enabled ? '' : 'paused'}">
           <div class="top">${avatar(a.name, '', live)}
-            <div style="flex:1"><div class="nm">${esc(a.name)}</div>
+            <div style="flex:1"><div class="nm">${esc(a.name)} <button class="btn sm ghost" data-rename="${a.id}" title="Rename agent">✎</button></div>
               <span class="pill ${a.role}">${a.role === 'dev' ? '👷 Developer' : '🔍 Reviewer'}</span></div></div>
           <div class="doing ${a.busy ? 'on' : ''}">${doing}</div>
           <div class="nums"><div><b>${a.tickets_worked}</b><span>tickets</span></div>
@@ -538,6 +538,11 @@ function renderTeam() {
 
   $$('[data-toggle]').forEach(b => b.onclick = () => api(`/api/agents/${b.dataset.toggle}/toggle`, {}).then(refresh));
   $$('[data-remove]').forEach(b => b.onclick = () => confirm('Remove this agent from the team?') && api(`/api/agents/${b.dataset.remove}/remove`, {}).then(refresh));
+  $$('[data-rename]').forEach(b => b.onclick = () => {
+    const a = A.find(x => x.id === +b.dataset.rename);
+    const name = prompt('New name for this agent:', a.name)?.trim();
+    if (name && name !== a.name) api(`/api/agents/${a.id}/rename`, { name }).then(() => { toast('Agent renamed'); refresh(); });
+  });
   $$('[data-model]').forEach(s => s.onchange = () => api(`/api/agents/${s.dataset.model}/model`, { model: s.value }).then(() => { s.blur(); toast('Model updated'); refresh(); }));
 
   const sel = $('#hire-floor');
