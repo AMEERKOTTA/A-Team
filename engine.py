@@ -409,6 +409,22 @@ def ask_job(agent, ticket):
 # ----------------------------------------------------------------------------
 # The human gate
 # ----------------------------------------------------------------------------
+def changes(ticket_id):
+    """What Deploy would ship: the agents' notes, files touched and the diff vs main."""
+    t = store.one("SELECT * FROM tickets WHERE id=?", (ticket_id,))
+    if not t or not t["branch"]:
+        raise StepError("This ticket has no changes yet")
+    floor = store.one("SELECT * FROM floors WHERE id=?", (t["floor_id"],))
+    rng = f"{floor['main_branch']}...{t['branch']}"
+    files = []
+    for line in sh(["git", "diff", "--numstat", rng], floor["path"], show=False).splitlines():
+        add, dele, path = line.split("\t", 2)
+        files.append({"path": path, "add": add, "del": dele})
+    notes = store.q("SELECT text, ts FROM logs WHERE ticket_id=? AND kind='ai' ORDER BY id", (t["id"],))
+    return {"files": files, "notes": notes[-2:],
+            "diff": sh(["git", "diff", rng], floor["path"], show=False)[:200000]}
+
+
 def deploy(ticket_id):
     t = store.one("SELECT * FROM tickets WHERE id=?", (ticket_id,))
     if not t or t["status"] != "awaiting_deploy":
