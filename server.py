@@ -262,6 +262,11 @@ class Handler(BaseHTTPRequestHandler):
                          (name, d["role"], int(d["floor_id"]), d.get("model") or None, time.time()))
             case ["api", "agents", aid, "toggle"]:
                 store.ex("UPDATE agents SET enabled = 1 - enabled WHERE id=?", (int(aid),))
+            case ["api", "agents", aid, "rename"]:
+                name = (d.get("name") or "").strip()
+                if not name:
+                    raise ValueError("Give the agent a name")
+                store.ex("UPDATE agents SET name=? WHERE id=?", (name, int(aid)))
             case ["api", "agents", aid, "model"]:
                 store.ex("UPDATE agents SET model=? WHERE id=?", (d.get("model") or None, int(aid)))
             case ["api", "agents", aid, "remove"]:
