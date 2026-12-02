@@ -680,6 +680,14 @@ def attachment_note(text):
     return text[i:] if i >= 0 else ""
 
 
+PLAIN_TEXT_EXTS = {".csv", ".md", ".txt", ".json"}
+
+
+def plain_text(path):
+    """Text of a .csv/.md/.txt/.json file, decoded as UTF-8 (bad bytes become U+FFFD)."""
+    return Path(path).read_bytes().decode("utf-8", errors="replace")
+
+
 # ----------------------------------------------------------------------------
 # Plan mode: split one big request into 3-7 dev tickets
 # ----------------------------------------------------------------------------
