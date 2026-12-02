@@ -29,6 +29,7 @@ FLOORS_DIR = HERE / "floors"
 WORKTREES = HERE / "worktrees"
 HEARTBEAT_SECONDS = 3
 MAX_ATTEMPTS = 2
+CLAUDE_TIMEOUT = 20 * 60   # seconds a single Claude run may take before we stop it
 
 # What each role is allowed to do. Dev can edit files; Reviewer can only read.
 # "ask" = answering your questions: read the repo + look things up on the web, never edit.
@@ -161,10 +162,11 @@ def add_claude_account(label):
     return slug
 
 
-def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None):
+def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None, timeout=CLAUDE_TIMEOUT):
     """role: overrides the agent's role (e.g. 'ask' = read-only).
     resume: a previous Claude session id, so the agent remembers the conversation.
-    meta: dict that receives {'session_id': ...}."""
+    meta: dict that receives {'session_id': ...}.
+    timeout: seconds before Claude is killed and StepError is raised."""
     role = role or agent["role"]
     tools = TOOLS[role]
     args = ["claude", "-p", "--output-format", "stream-json", "--verbose",
@@ -187,14 +189,34 @@ def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None):
     p.stdin.write(prompt)
     p.stdin.close()
 
+    # Kill Claude if it runs too long; reading stdout then ends and we raise below
+    timed_out = threading.Event()
+    def _on_timeout():
+        timed_out.set()
+        _kill_tree(p)
+    timer = threading.Timer(timeout, _on_timeout)
+    timer.daemon = True
+    timer.start()
+
     result, model, other = None, agent.get("model"), []
     try:
         result, model = _read_stream(p, ticket, agent, model, other, meta)
     finally:
+        timer.cancel()
         if p.poll() is None:
-            p.kill()      # never leave an orphan Claude running if something broke
+            _kill_tree(p)      # never leave an orphan Claude running if something broke
     p.wait()
+    if timed_out.is_set():
+        raise StepError(f"Claude ran longer than {timeout / 60:g} min and was stopped")
     return _record_run(ticket, agent, result, model, started, other, acct)
+
+
+def _kill_tree(p):
+    """Kill a process and its children (so nothing keeps the output pipe open)."""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+    if p.poll() is None:
+        p.kill()
 
 
 def _read_stream(p, ticket, agent, model, other, meta):
