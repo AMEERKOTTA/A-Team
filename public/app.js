@@ -401,16 +401,26 @@ function renderBoard() {
   const groups = COLS.map(c => ({ ...c, ts: S.tickets.filter(t => t.kind !== 'ask' && c.has.includes(t.status)
     && !(['done', 'failed', 'delivered'].includes(t.status) && t.updated < today)) }));
   const total = groups.reduce((n, g) => n + g.ts.length, 0);
+  // several approved tickets: ship them all with one click (deployed one after another)
+  const ready = S.tickets.filter(t => t.kind !== 'ask' && t.status === 'awaiting_deploy').map(t => t.id);
+  const deployAll = g => g.key === 'deploy' && ready.length > 1
+    ? `<button class="btn green sm" id="deploy-all" style="margin-left:8px">🚀 Deploy all (${ready.length})</button>` : '';
   $('#board-total').textContent = `${total} ticket${total === 1 ? '' : 's'} on the board today`;
   $$('#board-layout [data-board]').forEach(b => b.classList.toggle('on', b.dataset.board === boardLayout));
   $('#board').className = 'board ' + boardLayout;
   // grid: kanban columns; list: one stacked list grouped by status
   setHTML($('#board'), boardLayout === 'list'
-    ? (groups.filter(g => g.ts.length).map(g => `<div class="lgroup" style="--c:${g.color}"><div class="col-head"><span class="dot" style="background:${g.color}"></span>${g.title}<span class="n">${g.ts.length}</span></div>
+    ? (groups.filter(g => g.ts.length).map(g => `<div class="lgroup" style="--c:${g.color}"><div class="col-head"><span class="dot" style="background:${g.color}"></span>${g.title}<span class="n">${g.ts.length}</span>${deployAll(g)}</div>
         <div class="lbody">${g.ts.map(ticketCard).join('')}</div></div>`).join('') || '<div class="empty">Nothing on the board yet. Add a ticket with the button below.</div>')
-    : groups.map(g => `<div class="col" style="--c:${g.color}"><div class="col-head"><span class="dot" style="background:${g.color}"></span>${g.title}<span class="n">${g.ts.length}</span></div>
+    : groups.map(g => `<div class="col" style="--c:${g.color}"><div class="col-head"><span class="dot" style="background:${g.color}"></span>${g.title}<span class="n">${g.ts.length}</span>${deployAll(g)}</div>
         <div class="col-body">${g.ts.map(ticketCard).join('') || '<div class="empty">Nothing here</div>'}</div></div>`).join(''));
   $$('[data-deploy]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = 'Deploying…'; await api(`/api/tickets/${b.dataset.deploy}/deploy`, {}); });
+  const da = $('#deploy-all');
+  if (da) da.onclick = async () => {
+    if (!confirm(`Deploy all ${ready.length} approved tickets? They ship one after another.`)) return;
+    da.disabled = true; da.textContent = 'Deploying…';
+    await api('/api/tickets/deploy_all', { ids: ready }); toast(`Deploying ${ready.length} tickets`);
+  };
   $$('[data-preview]').forEach(b => b.onclick = () => openPreview(+b.dataset.preview));
   $$('[data-retry]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.retry}/retry`, {}).then(refresh));
   $$('[data-markdone]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.markdone}/mark_done`, {}).then(refresh));
