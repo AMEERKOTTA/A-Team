@@ -152,12 +152,15 @@ body { overflow: hidden; }
 .meter.stale, .plan-meter.stale { opacity: .5; filter: grayscale(1); }
 
 /* ---------- Board ---------- */
-.fab { position: fixed; right: 24px; bottom: 24px; z-index: 40; border: 0; cursor: pointer; color: #fff; font: inherit; font-weight: 600; font-size: 13.5px;
+.fab-row { position: fixed; right: 24px; bottom: 24px; z-index: 40; display: flex; align-items: center; gap: 10px; }
+.fab-row .log-btn { padding: 11px 16px; border-radius: 99px; background: var(--panel); box-shadow: var(--shadow); }
+body:not([data-view="board"]) .fab-row .log-btn { display: none; }
+.fab { border: 0; cursor: pointer; color: #fff; font: inherit; font-weight: 600; font-size: 13.5px;
   padding: 12px 18px; border-radius: 99px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); box-shadow: 0 8px 28px var(--accent-soft), var(--shadow); }
 .fab:hover { transform: translateY(-1px); }
 .fab.on { opacity: 0; pointer-events: none; }
 body[data-view="ask"] .fab, body[data-view="ask"] .composer-pop { display: none; }
-.composer-pop { position: fixed; right: 24px; bottom: 24px; z-index: 41; width: min(420px, calc(100vw - 48px)); padding: 14px; border-radius: 16px;
+.composer-pop { position: fixed; inset: 0; margin: auto; height: fit-content; z-index: 41; width: min(420px, calc(100vw - 48px)); padding: 14px; border-radius: 16px;
   box-shadow: 0 0 0 1.5px var(--accent), 0 18px 50px rgba(0,0,0,.25); display: flex; flex-direction: column; gap: 10px; animation: slide .15s ease; }
 .composer-pop[hidden] { display: none; }
 .composer-pop .pop-head { display: flex; align-items: center; gap: 8px; }
@@ -231,12 +234,12 @@ body[data-view="ask"] .fab, body[data-view="ask"] .composer-pop { display: none;
 .tcard .doing { font-size: 11.5px; color: var(--amber); margin-top: 7px; }
 .tcard .fb { font-size: 11.5px; color: var(--muted); margin-top: 7px; border-left: 2px solid var(--border-2); padding-left: 7px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 
-/* live activity: floating window, opened from the board bar */
+/* live activity: centered floating window, opened from the button next to New task */
 .log-btn { display: inline-flex; align-items: center; gap: 7px; }
 .log-btn.on { border-color: var(--accent); color: var(--accent); }
 .log-btn .badge { min-width: 18px; padding: 0 5px; border-radius: 99px; background: var(--accent); color: #fff; font-size: 10.5px; line-height: 18px; text-align: center; }
 .log-btn .badge:empty { display: none; }
-.logcard { position: fixed; left: 24px; bottom: 24px; z-index: 42; width: min(560px, calc(100vw - 48px)); height: min(520px, calc(100vh - 120px));
+.logcard { position: fixed; inset: 0; margin: auto; z-index: 42; width: min(560px, calc(100vw - 48px)); height: min(520px, calc(100vh - 120px));
   display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; border: 1px solid var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft), 0 18px 50px rgba(0,0,0,.3); animation: slide .15s ease; }
 .logcard[hidden] { display: none; }
