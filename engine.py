@@ -424,6 +424,23 @@ def dev_job(agent, ticket):
         update_ticket(ticket["id"], status="failed")
 
 
+def parse_verdict(text):
+    """Return (approved, feedback) from the reviewer's reply.
+    Expects JSON {"verdict": "APPROVED|REJECTED", "issues": [...]}; falls back to the first-line check."""
+    try:
+        data = json.loads(text[text.index("{"):text.rindex("}") + 1])
+        verdict = str(data["verdict"]).strip().upper()
+        if verdict not in ("APPROVED", "REJECTED"):
+            raise ValueError(verdict)
+        issues = data.get("issues") or []
+        if not isinstance(issues, list):
+            issues = [issues]
+        feedback = "\n".join(f"- {i}" for i in issues) if issues else text
+        return verdict == "APPROVED", feedback
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return text.strip().upper().startswith("APPROVED"), text
+
+
 def review_job(agent, ticket):
     floor = store.one("SELECT * FROM floors WHERE id=?", (ticket["floor_id"],))
     aid = agent["id"]
@@ -442,18 +459,20 @@ def review_job(agent, ticket):
                   f"has no obvious bugs, and doesn't touch unrelated code. You may read repo files for context.\n\n"
                   f"TICKET T-{ticket['id']}:\n{ticket['text']}\n\nTEST RESULTS:\n{tests}\n\n"
                   f"DIFF:\n{diff[:60000]}\n\n"
-                  f'Reply with the FIRST LINE exactly "APPROVED" or "REJECTED", then a short reason.')
+                  f'Reply with ONLY a JSON object, no other text: {{"verdict": "APPROVED" or "REJECTED", '
+                  f'"issues": ["short description of each problem", ...]}} (issues empty if approved).')
         verdict = run_claude(ticket, agent, prompt, wt)
         log(ticket, "ai", f"{agent['name']} › {verdict}", aid)
 
-        if verdict.strip().upper().startswith("APPROVED"):
+        approved, feedback = parse_verdict(verdict)
+        if approved:
             update_ticket(ticket["id"], status="awaiting_deploy")
             log(ticket, "me", f"T-{ticket['id']} approved. Waiting for you to press Deploy.", aid)
         elif ticket["attempts"] < MAX_ATTEMPTS:
-            update_ticket(ticket["id"], status="todo", feedback=verdict)
+            update_ticket(ticket["id"], status="todo", feedback=feedback)
             log(ticket, "info", "Sent back to the developers with the reviewer's notes", aid)
         else:
-            update_ticket(ticket["id"], status="failed", feedback=verdict)
+            update_ticket(ticket["id"], status="failed", feedback=feedback)
             log(ticket, "err", "Rejected too many times. Needs a human.", aid)
     except Exception as e:
         log(ticket, "err", str(e), aid)
