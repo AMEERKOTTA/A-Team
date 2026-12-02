@@ -138,14 +138,17 @@ function planMeters(plan, big) {
   const label = { five_hour: '5-hour', seven_day: '7-day', seven_day_opus: '7-day Opus', seven_day_sonnet: '7-day Sonnet' };
   const seen = plan.seen ? 'updated ' + fmtAgo(plan.seen) : '';
   return Object.entries(w).map(([k, v]) => {
-    const pct = Math.round((v.utilization || 0) * 100);
+    const stale = v.resetsAt && v.resetsAt * 1000 <= Date.now();
+    const pct = stale ? 0 : Math.round((v.utilization || 0) * 100);
     const reset = v.resetsAt ? new Date(v.resetsAt * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+    const hot = !stale && pct > 80 ? 'hot' : '';
+    const when = `${stale ? 'Reset' : 'Resets'} ${reset}${seen ? ' · ' + seen : ''}`;
     return big
-      ? `<div class="plan-meter"><div class="row"><b>${label[k] || k} window</b><span>${pct}% used</span></div>
-           <div class="bar ${pct > 80 ? 'hot' : ''}"><i style="width:${pct}%"></i></div>
-           <div class="faint small" style="margin-top:5px">Resets ${reset}${seen ? ' · ' + seen : ''}</div></div>`
-      : `<div class="meter" title="Resets ${reset}${seen ? ' · ' + seen : ''}"><div class="row"><span>${label[k] || k}</span><span>${pct}%</span></div>
-           <div class="bar ${pct > 80 ? 'hot' : ''}"><i style="width:${pct}%"></i></div></div>`;
+      ? `<div class="plan-meter ${stale ? 'stale' : ''}"><div class="row"><b>${label[k] || k} window</b><span>${stale ? 'reset, no new data' : pct + '% used'}</span></div>
+           <div class="bar ${hot}"><i style="width:${pct}%"></i></div>
+           <div class="faint small" style="margin-top:5px">${when}</div></div>`
+      : `<div class="meter ${stale ? 'stale' : ''}" title="${when}"><div class="row"><span>${label[k] || k}</span><span>${stale ? 'reset, no new data' : pct + '%'}</span></div>
+           <div class="bar ${hot}"><i style="width:${pct}%"></i></div></div>`;
   }).join('');
 }
 
