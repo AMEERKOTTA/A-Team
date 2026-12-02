@@ -744,9 +744,16 @@ def deploy(ticket_id):
     floor = store.one("SELECT * FROM floors WHERE id=?", (t["floor_id"],))
     update_ticket(t["id"], status="deploying")
     try:
-        conflict = rebase_on_main(floor, t, ensure_worktree(floor, t, None))
+        wt = ensure_worktree(floor, t, None)
+        conflict = rebase_on_main(floor, t, wt)
         if conflict:
             send_back_conflict(t, conflict)
+            return
+        passed, tests = run_test_suite(wt)
+        if not passed:
+            update_ticket(t["id"], status="todo",
+                          feedback=f"Tests failed after rebasing onto main. Fix them against the latest main:\n{tests}")
+            log(t, "info", "Tests failed after rebasing onto main, sent back to the developers")
             return
         remove_worktree(floor, t)
         with git_lock(floor["id"]):
