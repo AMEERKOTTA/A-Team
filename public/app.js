@@ -1,6 +1,6 @@
 // ===================================================================
-// A Team dashboard - polls the server and renders 4 views:
-//   Board (tickets + live log), Team (agents), Usage (tokens), Settings
+// A Team dashboard - polls the server and renders the views:
+//   Board (tickets + live log), Timeline, Docs, R&D, Team (agents), Usage (tokens), Settings
 // ===================================================================
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -86,7 +86,7 @@ $('#add-floor-side').onclick = () => { go('settings'); setTimeout(() => $('#add-
 function pickFloor(id) {
   floorId = id; localStorage.setItem('floor', id);
   lastLogId = 0; logFloor = null;
-  if (!['board', 'timeline'].includes(view)) go('board'); else refresh();
+  if (!['board', 'timeline', 'docs'].includes(view)) go('board'); else refresh();
 }
 
 // ---------- polling ----------
@@ -115,6 +115,7 @@ function render() {
   renderSidebar(); renderTopbar();
   if (view === 'board') renderBoard();
   if (view === 'timeline') { renderTimeline(); renderLater(); }
+  if (view === 'docs') renderDocs();
   if (view === 'team') renderTeam();
   if (view === 'ask') renderAsk();
   if (view === 'settings') renderSettings();
@@ -184,15 +185,16 @@ $('#top-meters').onclick = e => {
 
 function renderTopbar() {
   const f = S.floors.find(x => x.id === floorId);
-  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `R&D · ${f.name}` : 'R&D', team: 'Team', usage: 'Usage', settings: 'Settings' };
+  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', docs: f ? `Docs · ${f.name}` : 'Docs', ask: f ? `R&D · ${f.name}` : 'R&D', team: 'Team', usage: 'Usage', settings: 'Settings' };
   $('#page-title').textContent = titles[view];
-  $('#page-eyebrow').textContent = f && ['board', 'timeline', 'ask'].includes(view) ? 'Workspace' : 'A Team';
+  $('#page-eyebrow').textContent = f && ['board', 'timeline', 'docs', 'ask'].includes(view) ? 'Workspace' : 'A Team';
   let sub = '';
   if (view === 'board' && f) {
     sub = `<span>⎇ ${esc(f.main_branch)}</span>` +
       (f.github ? `<a href="https://github.com/${esc(f.github)}" target="_blank">github.com/${esc(f.github)}</a>` : '<span class="pill">local only</span>') +
       `<span>${S.agents.filter(a => a.floor_id === f.id).length} agents</span>`;
   } else if (view === 'timeline') sub = 'What the team shipped, from the tickets marked done, and ideas parked for later';
+  else if (view === 'docs') sub = 'A living overview of the project: what it is, what each sprint shipped and what is next';
   else if (view === 'ask') sub = 'Questions are answered read-only: no branches, no PRs';
   else if (view === 'team') sub = 'Who is in each workspace and what they are doing right now';
   else if (view === 'usage') sub = 'Tokens, cost and plan limits across the whole team';
@@ -300,6 +302,39 @@ function renderBoard() {
   }
   if (!log.children.length) log.innerHTML = '<div class="faint">No activity yet. Send the team a task.</div>';
   $('#log-floor').textContent = f?.name || '';
+}
+
+// ---------- docs: project overview + shipped work grouped into weekly sprints ----------
+function renderDocs() {
+  const f = S.floors.find(x => x.id === floorId);
+  const tasks = S.tickets.filter(t => t.kind !== 'ask');
+  const shippedAt = t => t.shipped_at || t.updated;
+  const done = tasks.filter(t => t.status === 'done').sort((a, b) => shippedAt(b) - shippedAt(a));
+  const agents = S.agents.filter(a => a.floor_id === floorId);
+  setHTML($('#docs-overview'), f ? `<h3>${esc(f.name)}</h3>
+    <div class="muted small">${f.github ? `<a href="https://github.com/${esc(f.github)}" target="_blank">github.com/${esc(f.github)}</a>` : 'Local repository'} · ⎇ ${esc(f.main_branch)}</div>
+    <div class="muted small" style="margin-top:8px">${done.length} ticket${done.length === 1 ? '' : 's'} shipped · ${agents.length} agent${agents.length === 1 ? '' : 's'}</div>`
+    : '<div class="empty">Add a workspace to see its docs</div>');
+
+  const sprints = {};                              // keyed by the Monday that starts the week
+  for (const t of done) {
+    const d = new Date(shippedAt(t) * 1000);
+    const monday = dayStart(new Date(d.getFullYear(), d.getMonth(), d.getDate() - (d.getDay() + 6) % 7));
+    (sprints[monday] = sprints[monday] || []).push(t);
+  }
+  setHTML($('#docs-sprints'), Object.entries(sprints).sort((a, b) => b[0] - a[0]).map(([monday, ts]) => `<div class="card card-pad">
+    <h3>Sprint of ${new Date(monday * 1000).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}</h3>
+    <div class="muted small">${ts.length} shipped</div>
+    ${ts.map(t => `<div class="tl-item"><span class="tl-dot"></span><div class="grow"><span class="faint">T-${t.id}</span> ${escT(t.text)}
+      ${t.pr_url ? `<div class="faint small"><a href="${esc(t.pr_url)}" target="_blank">PR #${esc(t.pr_url.split('/').pop())}</a></div>` : ''}</div></div>`).join('')}</div>`).join('')
+    || '<div class="card card-pad"><div class="empty">Nothing shipped yet</div></div>');
+
+  const list = ts => ts.map(t => `<div class="later-item"><div class="grow"><span class="faint">T-${t.id}</span> ${escT(t.text)}</div></div>`).join('');
+  const inFlight = tasks.filter(t => !['done', 'failed', 'backlog'].includes(t.status));
+  const later = tasks.filter(t => t.status === 'backlog');
+  setHTML($('#docs-side'), `<div class="card card-pad"><h3>In progress</h3>${list(inFlight) || '<div class="empty">Nothing in flight</div>'}</div>
+    <div class="card card-pad"><h3>Up next</h3>${list(later) || '<div class="empty">No ideas parked</div>'}</div>
+    <div class="card card-pad"><h3>Team</h3>${agents.map(a => `<div class="small">${a.role === 'dev' ? '👷' : '🔍'} ${esc(a.name)}</div>`).join('') || '<div class="empty">No agents yet</div>'}</div>`);
 }
 
 // ---------- preview: check what a ticket would ship before pressing Deploy ----------
