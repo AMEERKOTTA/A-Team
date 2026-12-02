@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path, PurePosixPath
@@ -715,13 +716,16 @@ def _ticket_floor(ticket_id):
 
 
 def git_file(ticket_id, side, path):
-    """A file as it is on one side. Pages get their root links (/app.js) pointed back here."""
+    """A file as it is on one side. Pages get their root links (/app.js) pointed back here,
+    relative to the page's own folder (public/index.html's /app.js is public/app.js)."""
     t, floor = _ticket_floor(ticket_id)
     p = subprocess.run(["git", "show", f"{_side_ref(t, floor, side)}:{path}"], cwd=floor["path"], capture_output=True)
     if p.returncode != 0:
         raise StepError(f"{path} doesn't exist {side} this change")
     if path.lower().endswith(PAGE_EXT):
-        base = f"/api/tickets/{ticket_id}/file/{side}/".encode()
+        folder = str(PurePosixPath(path).parent)
+        folder = "" if folder == "." else quote(folder) + "/"
+        base = f"/api/tickets/{ticket_id}/file/{side}/{folder}".encode()
         return re.sub(rb"""((?:src|href)\s*=\s*["'])/(?!/)""", rb"\1" + base, p.stdout)
     return p.stdout
 
@@ -738,11 +742,16 @@ def screenshot(ticket_id, side, path, server_url):
     with _shot_lock:
         if not out.exists():
             url = f"{server_url}/api/tickets/{ticket_id}/file/{side}/{quote(path)}"
-            subprocess.run([exe, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
-                            f"--user-data-dir={SHOTS / 'profile'}", "--window-size=1280,800",
-                            "--virtual-time-budget=4000", f"--screenshot={out}", url],
-                           capture_output=True, timeout=90)
+            # A fresh profile outside OneDrive each time: a shared one gets locked (by sync, or a
+            # leftover headless browser) and the browser then quietly exits without a picture.
+            with tempfile.TemporaryDirectory(prefix="ateam-shot-") as profile:
+                p = subprocess.run([exe, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+                                    "--no-default-browser-check", "--disable-extensions",
+                                    f"--user-data-dir={profile}", "--window-size=1280,800",
+                                    "--virtual-time-budget=4000", f"--screenshot={out}", url],
+                                   capture_output=True, timeout=90)
     if not out.exists():
+        print(f"screenshot failed for {path} ({side}): {p.stderr.decode(errors='replace')[-500:]}")
         raise StepError("The browser couldn't take a screenshot")
     return out.read_bytes()
 
