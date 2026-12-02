@@ -118,6 +118,18 @@ def state(floor_id):
     }
 
 
+def docs(floor_id):
+    """The floor repo's markdown docs: *.md in the root (CLAUDE.md, README.md, ...) and in docs/."""
+    floor = store.one("SELECT * FROM floors WHERE id=?", (floor_id,))
+    if not floor:
+        return None
+    repo = Path(floor["path"])
+    files = sorted(repo.glob("*.md")) + sorted((repo / "docs").glob("*.md"))
+    return {"floor_id": floor_id, "docs": [
+        {"path": f.relative_to(repo).as_posix(), "text": f.read_text(encoding="utf-8", errors="replace")}
+        for f in files if f.is_file()]}
+
+
 def usage():
     tok = "input_tokens+output_tokens+cache_read+cache_write"
     totals = store.one(f"""SELECT COUNT(*) AS runs, COALESCE(SUM({tok}),0) AS tokens,
@@ -199,6 +211,9 @@ class Handler(BaseHTTPRequestHandler):
                 first = store.one("SELECT id FROM floors ORDER BY id")
                 fid = first["id"] if first else 0
             return self.send(state(fid))
+        if p == "/api/docs":
+            d = docs(int(qs.get("floor", [0])[0] or 0))
+            return self.send(d) if d else self.send({"error": "floor not found"}, code=404)
         if p == "/api/usage":
             return self.send(usage())
         if p == "/api/daily":
