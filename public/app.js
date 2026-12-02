@@ -132,8 +132,9 @@ function renderSidebar() {
 }
 $('#acct-claude').onclick = $('#acct-github').onclick = () => go('settings');
 
-function planMeters(plan, big) {
+function planMeters(plan, big, acct) {
   const w = plan?.unifiedWindows; if (!w) return '';
+  const who = acct ? esc(acct.label) + (acct.plan ? ' · ' + esc(acct.plan) : '') : '';
   const label = { five_hour: '5-hour', seven_day: '7-day', seven_day_opus: '7-day Opus', seven_day_sonnet: '7-day Sonnet' };
   return Object.entries(w).map(([k, v]) => {
     const pct = Math.round((v.utilization || 0) * 100);
@@ -142,7 +143,7 @@ function planMeters(plan, big) {
       ? `<div class="plan-meter"><div class="row"><b>${label[k] || k} window</b><span>${pct}% used</span></div>
            <div class="bar ${pct > 80 ? 'hot' : ''}"><i style="width:${pct}%"></i></div>
            <div class="faint small" style="margin-top:5px">Resets ${reset}</div></div>`
-      : `<div class="meter" title="Resets ${reset}"><div class="row"><span>${label[k] || k}</span><span>${pct}%</span></div>
+      : `<div class="meter" title="${who ? who + ' · ' : ''}${label[k] || k} window · Resets ${reset}"><div class="row"><span>${label[k] || k} window${who ? ' · ' + who : ''}</span><span>${pct}%</span></div>
            <div class="bar ${pct > 80 ? 'hot' : ''}"><i style="width:${pct}%"></i></div></div>`;
   }).join('');
 }
@@ -163,7 +164,7 @@ function renderTopbar() {
   else if (view === 'usage') sub = 'Tokens, cost and plan limits across the whole team';
   else if (view === 'settings') sub = 'Accounts, workspaces and appearance';
   setHTML($('#page-sub'), sub);
-  setHTML($('#top-meters'), planMeters(S.plan, false));
+  setHTML($('#top-meters'), planMeters(S.plan, false, (S.claude_accounts || []).find(a => a.id === S.floor_claude)));
 }
 
 // ---------- BOARD ----------
