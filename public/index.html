@@ -73,7 +73,13 @@
       <div id="board-banners"></div>
       <div class="card daily" id="daily" hidden></div>
       <div class="board-wrap">
-        <div class="board" id="board"></div>
+        <div class="board-main">
+          <div class="board-bar"><span class="faint small" id="board-total"></span>
+            <div class="seg board-seg" id="board-layout">
+              <button data-board="grid" title="Grid view">▦ Grid</button><button data-board="list" title="List view">☰ List</button>
+            </div></div>
+          <div class="board" id="board"></div>
+        </div>
         <div class="card logcard">
           <div class="head"><span class="status-dot"></span>Live activity <span class="spacer" style="flex:1"></span><span class="faint small" id="log-floor"></span></div>
           <div class="log" id="log"></div>

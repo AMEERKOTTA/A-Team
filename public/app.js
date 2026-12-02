@@ -270,6 +270,12 @@ function renderDaily(f) {
   };
 }
 
+let boardLayout = localStorage.getItem('boardLayout') || 'grid';
+$('#board-layout').onclick = e => {
+  const b = e.target.closest('[data-board]'); if (!b) return;
+  boardLayout = b.dataset.board; localStorage.setItem('boardLayout', boardLayout); renderBoard();
+};
+
 function renderBoard() {
   const f = S.floors.find(x => x.id === floorId);
   let banners = '';
@@ -290,12 +296,18 @@ function renderBoard() {
 
   // finished tickets only stay on the board for the day they finished (history lives in Timeline)
   const today = dayStart();
-  setHTML($('#board'), COLS.map(c => {
-    const ts = S.tickets.filter(t => t.kind !== 'ask' && c.has.includes(t.status)
-      && !(['done', 'failed'].includes(t.status) && t.updated < today));
-    return `<div class="col" style="--c:${c.color}"><div class="col-head"><span class="dot" style="background:${c.color}"></span>${c.title}<span class="n">${ts.length}</span></div>
-      <div class="col-body">${ts.map(ticketCard).join('') || '<div class="empty">Nothing here</div>'}</div></div>`;
-  }).join(''));
+  const groups = COLS.map(c => ({ ...c, ts: S.tickets.filter(t => t.kind !== 'ask' && c.has.includes(t.status)
+    && !(['done', 'failed'].includes(t.status) && t.updated < today)) }));
+  const total = groups.reduce((n, g) => n + g.ts.length, 0);
+  $('#board-total').textContent = `${total} ticket${total === 1 ? '' : 's'} on the board today`;
+  $$('#board-layout [data-board]').forEach(b => b.classList.toggle('on', b.dataset.board === boardLayout));
+  $('#board').className = 'board ' + boardLayout;
+  // grid: kanban columns, empty ones shrink to a slim strip; list: one stacked list grouped by status
+  setHTML($('#board'), boardLayout === 'list'
+    ? (groups.filter(g => g.ts.length).map(g => `<div class="lgroup" style="--c:${g.color}"><div class="col-head"><span class="dot" style="background:${g.color}"></span>${g.title}<span class="n">${g.ts.length}</span></div>
+        <div class="lbody">${g.ts.map(ticketCard).join('')}</div></div>`).join('') || '<div class="empty">Nothing on the board yet. Add a ticket with the button below.</div>')
+    : groups.map(g => `<div class="col ${g.ts.length ? '' : 'is-empty'}" style="--c:${g.color}" title="${g.ts.length ? '' : g.title + ': nothing here'}"><div class="col-head"><span class="dot" style="background:${g.color}"></span><span class="ct">${g.title}</span><span class="n">${g.ts.length}</span></div>
+        <div class="col-body">${g.ts.map(ticketCard).join('')}</div></div>`).join(''));
   $$('[data-deploy]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = 'Deploying…'; await api(`/api/tickets/${b.dataset.deploy}/deploy`, {}); });
   $$('[data-preview]').forEach(b => b.onclick = () => openPreview(+b.dataset.preview));
   $$('[data-retry]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.retry}/retry`, {}).then(refresh));
