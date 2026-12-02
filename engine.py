@@ -322,6 +322,26 @@ def dev_job(agent, ticket):
         update_ticket(ticket["id"], status="failed")
 
 
+def test_summary(wt):
+    """Run the repo's tests (npm test or pytest, if present) and summarise: pass line, or failing output."""
+    pkg = Path(wt) / "package.json"
+    try:
+        if pkg.exists() and (json.loads(pkg.read_text(encoding="utf-8")).get("scripts") or {}).get("test"):
+            cmd = [shutil.which("npm") or "npm", "test", "--silent"]
+        elif any(Path(wt).glob("test*/**/*.py")) or any(Path(wt).glob("**/test_*.py")):
+            cmd = [shutil.which("python") or "python", "-m", "pytest", "-q"]
+        else:
+            return "No test suite found."
+        p = subprocess.run(cmd, cwd=wt, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=600)
+    except Exception as e:
+        return f"Could not run tests: {e}"
+    out = (p.stdout + p.stderr).strip()
+    if p.returncode == 0:
+        return "PASSED: " + (out.splitlines()[-1] if out else "all tests passed")
+    return f"FAILED (exit {p.returncode}):\n{out[-4000:]}"
+
+
 def review_job(agent, ticket):
     floor = store.one("SELECT * FROM floors WHERE id=?", (ticket["floor_id"],))
     aid = agent["id"]
@@ -329,10 +349,13 @@ def review_job(agent, ticket):
         log(ticket, "info", f"{agent['name']} is reviewing T-{ticket['id']}", aid)
         wt = ensure_worktree(floor, ticket, aid)
         diff = sh(["git", "diff", f"{floor['main_branch']}...HEAD"], wt, ticket, aid)
+        tests = test_summary(wt)
+        log(ticket, "info", f"Tests: {tests.splitlines()[0]}", aid)
         prompt = (f"You are {agent['name']}, the code reviewer on a small AI team.\n"
                   f"Another agent made this change for the ticket below. Check it does what the ticket asks,\n"
                   f"has no obvious bugs, and doesn't touch unrelated code. You may read repo files for context.\n\n"
-                  f"TICKET T-{ticket['id']}:\n{ticket['text']}\n\nDIFF:\n{diff[:60000]}\n\n"
+                  f"TICKET T-{ticket['id']}:\n{ticket['text']}\n\nTEST RESULTS:\n{tests}\n\n"
+                  f"DIFF:\n{diff[:60000]}\n\n"
                   f'Reply with the FIRST LINE exactly "APPROVED" or "REJECTED", then a short reason.')
         verdict = run_claude(ticket, agent, prompt, wt)
         log(ticket, "ai", f"{agent['name']} › {verdict}", aid)
