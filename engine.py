@@ -396,7 +396,17 @@ def dev_job(agent, ticket):
                    "if there is a tests/ folder) and fix any failures.")
         prompt += "\nKeep changes small and focused. When done, reply with a 2-3 line summary of what you changed."
 
-        summary = run_claude(ticket, agent, prompt, wt)
+        meta = {}
+        summary = None
+        if ticket["session_id"]:
+            try:   # retry: continue the same Claude session, so it remembers its earlier attempt
+                summary = run_claude(ticket, agent, prompt, wt, resume=ticket["session_id"], meta=meta)
+            except StepError:
+                log(ticket, "info", "Couldn't resume the earlier session. Starting fresh.", aid)
+        if summary is None:
+            summary = run_claude(ticket, agent, prompt, wt, meta=meta)
+        if meta.get("session_id"):
+            update_ticket(ticket["id"], session_id=meta["session_id"])
         log(ticket, "ai", f"{agent['name']} › {summary}", aid)
 
         sh(["git", "add", "-A"], wt, show=False)
