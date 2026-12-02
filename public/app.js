@@ -351,7 +351,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#preview'
 // ---------- timeline + later (below the board) ----------
 const dayStart = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000;
 function renderTimeline() {
-  const tasks = S.tickets.filter(t => t.kind !== 'ask');
+  const tasks = S.tickets.filter(t => !['ask', 'plan'].includes(t.kind));
   const done = tasks.filter(t => t.status === 'done').sort((a, b) => b.updated - a.updated);
   const now = new Date(), today = dayStart(now);
   const periods = [

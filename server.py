@@ -133,7 +133,8 @@ def usage():
         FROM runs r JOIN agents a ON a.id=r.agent_id JOIN floors f ON f.id=r.floor_id
         GROUP BY r.agent_id ORDER BY tokens DESC""")
     by_floor = store.q(f"""SELECT f.name, COUNT(*) AS runs, SUM({tok}) AS tokens, SUM(r.cost_usd) AS cost,
-        (SELECT COUNT(*) FROM tickets t WHERE t.floor_id=f.id AND t.status='done') AS shipped
+        (SELECT COUNT(*) FROM tickets t WHERE t.floor_id=f.id AND t.status='done'
+            AND t.kind NOT IN ('ask','plan')) AS shipped
         FROM runs r JOIN floors f ON f.id=r.floor_id GROUP BY r.floor_id ORDER BY tokens DESC""")
     by_model = store.q(f"""SELECT COALESCE(model,'default') AS model, COUNT(*) AS runs,
         SUM({tok}) AS tokens, SUM(cost_usd) AS cost FROM runs GROUP BY model ORDER BY tokens DESC""")
@@ -141,7 +142,7 @@ def usage():
         COUNT(*) AS runs, SUM({tok}) AS tokens, SUM(r.cost_usd) AS cost
         FROM runs r LEFT JOIN claude_accounts c ON c.id=COALESCE(r.claude_account,'main')
         GROUP BY COALESCE(r.claude_account,'main') ORDER BY tokens DESC""")
-    status = store.q("SELECT status, COUNT(*) AS n FROM tickets GROUP BY status")
+    status = store.q("SELECT status, COUNT(*) AS n FROM tickets WHERE kind NOT IN ('ask','plan') GROUP BY status")
     return {"totals": totals, "days": days, "by_agent": by_agent, "by_floor": by_floor,
             "by_model": by_model, "by_account": by_account, "status": status,
             "accounts": claude_accounts()}
