@@ -242,8 +242,11 @@ function renderBoard() {
     : `What should the team build on ${f.name}?`;
   $('#pop-floor').textContent = f?.name || '';
 
+  // finished tickets only stay on the board for the day they finished (history lives in Timeline)
+  const today = dayStart();
   setHTML($('#board'), COLS.map(c => {
-    const ts = S.tickets.filter(t => t.kind !== 'ask' && c.has.includes(t.status));
+    const ts = S.tickets.filter(t => t.kind !== 'ask' && c.has.includes(t.status)
+      && !(['done', 'failed'].includes(t.status) && t.updated < today));
     return `<div class="col" style="--c:${c.color}"><div class="col-head"><span class="dot" style="background:${c.color}"></span>${c.title}<span class="n">${ts.length}</span></div>
       <div class="col-body">${ts.map(ticketCard).join('') || '<div class="empty">Nothing here</div>'}</div></div>`;
   }).join(''));
