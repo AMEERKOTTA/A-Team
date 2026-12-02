@@ -48,7 +48,8 @@ const readFiles = input => Promise.all([...input.files].map(f => new Promise((ok
   const r = new FileReader(); r.onload = () => ok({ name: f.name, data: r.result }); r.onerror = bad; r.readAsDataURL(f);
 })));
 function attachPicker(input, label) {
-  input.onchange = () => { label.textContent = input.files.length ? `📎 ${input.files.length}` : '📎'; label.title = [...input.files].map(f => f.name).join('\n') || 'Attach files'; };
+  // only touch the label's text node: setting label.textContent would delete the <input> inside it
+  input.onchange = () => { label.firstChild.nodeValue = input.files.length ? `📎 ${input.files.length}` : '📎'; label.title = [...input.files].map(f => f.name).join('\n') || 'Attach files'; };
 }
 function clearPicker(input) { input.value = ''; input.onchange(); }
 // paste a screenshot (or any copied file) into a text box -> add it to that box's file picker
