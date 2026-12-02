@@ -51,6 +51,17 @@ function attachPicker(input, label) {
   input.onchange = () => { label.textContent = input.files.length ? `📎 ${input.files.length}` : '📎'; label.title = [...input.files].map(f => f.name).join('\n') || 'Attach files'; };
 }
 function clearPicker(input) { input.value = ''; input.onchange(); }
+// paste a screenshot (or any copied file) into a text box -> add it to that box's file picker
+function pasteFiles(box, input) {
+  box.addEventListener('paste', e => {
+    const pasted = [...(e.clipboardData?.files || [])];
+    if (!pasted.length) return;
+    e.preventDefault();
+    const dt = new DataTransfer();
+    [...input.files, ...pasted].forEach(f => dt.items.add(f));
+    input.files = dt.files; input.onchange();
+  });
+}
 
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) });
@@ -447,7 +458,7 @@ document.addEventListener('keydown', e => {
 
 async function send() {
   const box = $('#composer'), text = box.value.trim();
-  if (!text || !floorId) return;
+  if ((!text && !$('#composer-files').files.length) || !floorId) return;
   const attachments = await readFiles($('#composer-files'));
   const r = await api('/api/tickets', { floor_id: floorId, text, attachments, kind: ['ask', 'plan'].includes(mode) ? mode : 'task', later: mode === 'later' });
   box.value = ''; clearPicker($('#composer-files'));
@@ -460,6 +471,8 @@ async function send() {
 $('#send').onclick = send;
 attachPicker($('#composer-files'), $('#composer-attach'));
 attachPicker($('#ask-files'), $('#ask-attach'));
+pasteFiles($('#composer'), $('#composer-files'));
+pasteFiles($('#ask-box'), $('#ask-files'));
 $('#composer').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); });
 
 // ---------- Markdown (small, safe: everything is escaped first) ----------
@@ -605,7 +618,7 @@ function renderAsk() {
 
 async function askSend() {
   const box = $('#ask-box'), text = box.value.trim();
-  if (!text || !floorId) return;
+  if ((!text && !$('#ask-files').files.length) || !floorId) return;
   const attachments = await readFiles($('#ask-files'));
   if (thread) await api(`/api/tickets/${thread}/reply`, { text, attachments });
   else { const r = await api('/api/tickets', { floor_id: floorId, text, attachments, kind: 'ask' }); thread = r.id; localStorage.setItem('thread', r.id); }
