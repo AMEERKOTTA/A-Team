@@ -122,9 +122,29 @@ body { overflow: hidden; }
 .avatar .live.idle { background: var(--green); }
 
 /* ---------- Plan meters in topbar ---------- */
-.meters { display: flex; gap: 16px; }
-.meter { width: 130px; font-size: 11px; color: var(--muted); }
-.meter .row { display: flex; justify-content: space-between; margin-bottom: 4px; }
+.meters { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.meters:empty { display: none; }
+.meters-head { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
+.meters-head .who { font-weight: 600; color: var(--text); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meters-head .pill { font-size: 10.5px; padding: 0 7px; }
+.seg.mini { margin-left: auto; padding: 2px; border-radius: 7px; }
+.seg.mini button { flex: none; width: 22px; padding: 1px 0; font-size: 11px; line-height: 16px; border-radius: 5px; }
+.meters-body.grid { display: flex; gap: 8px; }
+.meters-body.list { display: flex; flex-direction: column; gap: 4px; }
+.meter { font-size: 11px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; }
+.meter .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.meter .lbl { white-space: nowrap; }
+.meter .pct { color: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; }
+.meter .pct.hot { color: var(--red); }
+.meter .reset { color: var(--faint); font-size: 10px; white-space: nowrap; }
+.meters-body.grid .meter { width: 136px; padding: 6px 9px; }
+.meters-body.grid .meter .row { margin-bottom: 4px; }
+.meters-body.grid .meter .reset { margin-top: 4px; }
+.meters-body.list .meter { display: grid; grid-template-columns: 96px 130px 34px; align-items: center; gap: 10px; padding: 3px 9px; }
+.meters-body.list .meter .row { display: contents; }
+.meters-body.list .meter .pct { grid-column: 3; grid-row: 1; justify-self: end; }
+.meters-body.list .meter .bar { grid-column: 2; grid-row: 1; }
+.meters-body.list .meter .reset { display: none; }
 .bar { height: 6px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--border); overflow: hidden; }
 .bar > i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
 .bar.hot > i { background: linear-gradient(90deg, var(--amber), var(--red)); }

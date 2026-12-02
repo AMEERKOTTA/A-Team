@@ -148,10 +148,24 @@ function planMeters(plan, big, acct) {
       ? `<div class="plan-meter ${stale ? 'stale' : ''}"><div class="row"><b>${label[k] || k} window</b><span>${stale ? 'reset, no new data' : pct + '% used'}</span></div>
            <div class="bar ${hot}"><i style="width:${pct}%"></i></div>
            <div class="faint small" style="margin-top:5px">${when}</div></div>`
-      : `<div class="meter ${stale ? 'stale' : ''}" title="${who ? who + ' · ' : ''}${label[k] || k} window · ${when}"><div class="row"><span>${label[k] || k} window${who ? ' · ' + who : ''}</span><span>${stale ? 'reset, no new data' : pct + '%'}</span></div>
-           <div class="bar ${hot}"><i style="width:${pct}%"></i></div></div>`;
+      : `<div class="meter ${stale ? 'stale' : ''}" title="${who ? who + ' · ' : ''}${label[k] || k} window · ${when}"><div class="row"><span class="lbl">${label[k] || k} window</span><b class="pct ${hot}">${stale ? '—' : pct + '%'}</b></div>
+           <div class="bar ${hot}"><i style="width:${pct}%"></i></div><div class="reset">${stale ? 'Reset, no new data' : 'Resets ' + reset}</div></div>`;
   }).join('');
 }
+
+// Topbar plan meters: account header, grid/list toggle, meter tiles
+let meterLayout = localStorage.getItem('meterLayout') || 'grid';
+function topMeters(plan, acct) {
+  const body = planMeters(plan, false, acct); if (!body) return '';
+  const who = acct ? `<span class="who" title="${esc(acct.label)}">${esc(acct.label)}</span>${acct.plan ? `<span class="pill">${esc(acct.plan)}</span>` : ''}` : '<span class="who">Plan limits</span>';
+  const btn = (k, icon, t) => `<button data-layout="${k}" class="${meterLayout === k ? 'on' : ''}" title="${t}">${icon}</button>`;
+  return `<div class="meters-head">${who}<div class="seg mini">${btn('grid', '▦', 'Grid view')}${btn('list', '☰', 'List view')}</div></div>
+    <div class="meters-body ${meterLayout}">${body}</div>`;
+}
+$('#top-meters').onclick = e => {
+  const b = e.target.closest('[data-layout]'); if (!b) return;
+  meterLayout = b.dataset.layout; localStorage.setItem('meterLayout', meterLayout); renderTopbar();
+};
 
 function renderTopbar() {
   const f = S.floors.find(x => x.id === floorId);
@@ -169,7 +183,7 @@ function renderTopbar() {
   else if (view === 'usage') sub = 'Tokens, cost and plan limits across the whole team';
   else if (view === 'settings') sub = 'Accounts, workspaces and appearance';
   setHTML($('#page-sub'), sub);
-  setHTML($('#top-meters'), planMeters(S.plan, false, (S.claude_accounts || []).find(a => a.id === S.floor_claude)));
+  setHTML($('#top-meters'), topMeters(S.plan,(S.claude_accounts || []).find(a => a.id === S.floor_claude)));
 }
 
 // ---------- BOARD ----------
