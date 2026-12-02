@@ -343,8 +343,12 @@ def rebase_on_main(floor, ticket, wt, agent_id=None):
     """Rebase the ticket branch onto main. Returns None if fine, or the conflict output.
     If the branch moved and the floor is on GitHub, force-push it so the PR matches."""
     before = sh(["git", "rev-parse", "HEAD"], wt, show=False)
-    log(ticket, "cmd", f"$ git rebase {floor['main_branch']}", agent_id)
-    p = subprocess.run(["git", "rebase", floor["main_branch"]], cwd=wt, capture_output=True,
+    base = floor["main_branch"]
+    if floor["github"]:
+        sh(["git", "fetch", "origin"], wt, ticket, agent_id, account=floor["gh_account"])
+        base = f"origin/{base}"
+    log(ticket, "cmd", f"$ git rebase {base}", agent_id)
+    p = subprocess.run(["git", "rebase", base], cwd=wt, capture_output=True,
                        text=True, encoding="utf-8", errors="replace")
     if p.returncode != 0:
         subprocess.run(["git", "rebase", "--abort"], cwd=wt, capture_output=True)
