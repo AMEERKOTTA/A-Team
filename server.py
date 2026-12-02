@@ -159,7 +159,8 @@ def usage():
             "accounts": claude_accounts()}
 
 
-# One AI update per day for the Board's "Daily Drop" card (rotates by date; "Try it" asks R&D)
+# One AI update per day: news & tips for improving A Team itself (rotates by date; "Try it" asks R&D
+# in A Team's own workspace). Shown on that workspace's Board and on the Daily Drop page.
 DAILY = [
     {"title": "Prompt caching", "summary": "Reuse a long, stable prompt prefix across calls to cut cost and latency.",
      "try": "Where could our agent runs benefit from prompt caching? Point to the prompts that repeat."},
@@ -179,9 +180,19 @@ DAILY = [
 
 
 def daily():
+    """Today's drop plus every tip, for the Daily Drop page. Drops are for improving A Team itself,
+    so "Try it" always goes to A Team's own workspace (floor_id is None if it isn't added yet)."""
     day = time.localtime()
     item = DAILY[(day.tm_year * 366 + day.tm_yday) % len(DAILY)]
-    return {"date": time.strftime("%Y-%m-%d", day), **item}
+    own = engine.self_floor()
+    fid = own["id"] if own else None
+    tips = []
+    for d in DAILY:
+        asked = store.q("SELECT id, status, created FROM tickets WHERE floor_id=? AND text LIKE ? ORDER BY id DESC",
+                        (fid, f"[Daily Drop: {d['title']}]%")) if fid else []
+        tips.append({**d, "today": d is item, "asked": asked})
+    return {"date": time.strftime("%Y-%m-%d", day), **item, "floor_id": fid,
+            "floor_name": own["name"] if own else None, "tips": tips}
 
 
 # ----------------------------------------------------------------------------
