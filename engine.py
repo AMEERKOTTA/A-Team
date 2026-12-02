@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path, PurePosixPath
@@ -277,6 +278,15 @@ def remove_worktree(floor, ticket):
         with git_lock(floor["id"]):
             subprocess.run(["git", "worktree", "remove", "--force", str(wt)],
                            cwd=floor["path"], capture_output=True)
+
+
+def run_tests(wt):
+    """Run unittest discovery in the worktree's tests/ folder. Returns (passed, output)."""
+    if not (Path(wt) / "tests").is_dir():
+        return True, "No tests/ folder; skipped."
+    p = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=wt,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return p.returncode == 0, (p.stdout + p.stderr).strip()
 
 
 # ----------------------------------------------------------------------------
