@@ -1,13 +1,13 @@
 // ===================================================================
 // A Team dashboard - polls the server and renders the views:
-//   Board (tickets + live log), Timeline, R&D, Team (agents), Usage (tokens), Settings
+//   Overview (default), Board (tickets + live log), Timeline, R&D, Team (agents), Usage (tokens), Settings
 // ===================================================================
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 let S = null;                                    // latest /api/state
-let view = location.hash.slice(1) || 'board';
+let view = location.hash.slice(1) || 'overview';
 let floorId = +localStorage.getItem('floor') || 0;
 let lastLogId = 0, logFloor = null, clockSkew = 0;
 
@@ -84,13 +84,14 @@ applyTheme(localStorage.getItem('theme') || 'system');
 
 // ---------- navigation ----------
 function go(v) {
-  if (!$('#view-' + v)) v = 'board';             // e.g. an old #docs bookmark
+  if (v === 'drops') v = 'overview';             // Daily Drop now lives on the Overview
+  if (!$('#view-' + v)) v = 'overview';          // e.g. an old #docs bookmark
   view = v; location.hash = v; document.body.dataset.view = v;
   $$('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
   $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === v));
   render();
   if (v === 'usage') loadUsage();
-  if (v === 'drops') loadDaily();
+  if (v === 'overview') loadDaily();
   if (v === 'settings') loadRepos();
 }
 $$('.nav-item').forEach(b => b.onclick = () => go(b.dataset.view));
@@ -100,7 +101,7 @@ $('#add-floor-side').onclick = () => { go('settings'); setTimeout(() => $('#add-
 function pickFloor(id) {
   floorId = id; localStorage.setItem('floor', id);
   lastLogId = 0; logFloor = null;
-  if (!['board', 'timeline'].includes(view)) go('board'); else refresh();
+  if (!['overview', 'board', 'timeline'].includes(view)) go('overview'); else refresh();
 }
 
 // ---------- polling ----------
@@ -132,7 +133,7 @@ function render() {
   if (view === 'team') renderTeam();
   if (view === 'ask') renderAsk();
   if (view === 'settings') renderSettings();
-  if (view === 'drops') renderDrops();
+  if (view === 'overview') renderOverview();
 }
 
 // ---------- sidebar + topbar ----------
@@ -199,11 +200,12 @@ $('#top-meters').onclick = e => {
 
 function renderTopbar() {
   const f = S.floors.find(x => x.id === floorId);
-  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `R&D · ${f.name}` : 'R&D', team: 'Team', usage: 'Usage', drops: 'Daily Drop', settings: 'Settings' };
+  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `R&D · ${f.name}` : 'R&D', team: 'Team', usage: 'Usage', overview: f ? `Overview · ${f.name}` : 'Overview', settings: 'Settings' };
   $('#page-title').textContent = titles[view];
-  $('#page-eyebrow').textContent = f && ['board', 'timeline', 'ask'].includes(view) ? 'Workspace' : 'A Team';
+  $('#page-eyebrow').textContent = f && ['overview', 'board', 'timeline', 'ask'].includes(view) ? 'Workspace' : 'A Team';
   let sub = '';
-  if (view === 'board' && f) {
+  if (view === 'overview' && isOwnFloor(f)) sub = `News &amp; tips for improving A Team itself. "Try it" asks R&amp;D in ${esc(f.name)}`;
+  else if (['overview', 'board'].includes(view) && f) {
     sub = `<span>⎇ ${esc(f.main_branch)}</span>` +
       (f.github ? `<a href="https://github.com/${esc(f.github)}" target="_blank">github.com/${esc(f.github)}</a>` : '<span class="pill">local only</span>') +
       `<span>${S.agents.filter(a => a.floor_id === f.id).length} agents</span>`;
@@ -211,7 +213,6 @@ function renderTopbar() {
   else if (view === 'ask') sub = 'Questions are answered read-only: no branches, no PRs';
   else if (view === 'team') sub = 'Who is in each workspace and what they are doing right now';
   else if (view === 'usage') sub = 'Tokens, cost and plan limits across the whole team';
-  else if (view === 'drops') sub = `News &amp; tips for improving A Team itself. "Try it" asks R&amp;D in ${esc(daily?.floor_name || "A Team's own workspace")}`;
   else if (view === 'settings') sub = 'Accounts, workspaces and appearance';
   setHTML($('#page-sub'), sub);
   setHTML($('#top-meters'), topMeters(S.plan,(S.claude_accounts || []).find(a => a.id === S.floor_claude)));
@@ -274,14 +275,51 @@ function renderDaily(f) {
   if (el.hidden) return;
   setHTML(el, `<div class="grow"><div class="eyebrow">Daily Drop · ${esc(daily.date)}</div>
     <b>${esc(daily.title)}</b> <span class="muted small">${esc(daily.summary)}</span></div>
-    <button class="btn sm" onclick="go('drops')">All tips</button>
+    <button class="btn sm" onclick="go('overview')">All tips</button>
     <button class="btn sm primary" id="daily-try">Try it →</button>`);
   $('#daily-try').onclick = () => tryDrop(daily);
 }
 
-// Daily Drop overview page: today's drop and every tip, with what has already been asked about
+// ---------- overview (default page) ----------
+// A Team's own workspace: the Daily Drop tips. Any other workspace: a short overview of the project.
+const isOwnFloor = f => !!(f && daily && f.id === daily.floor_id);
+function renderOverview() {
+  const f = S.floors.find(x => x.id === floorId);
+  if (!f) { setHTML($('#drops-stats'), ''); setHTML($('#drops'), '<div class="empty">No workspaces yet. Add one in Settings.</div>'); return; }
+  if (!daily) { setHTML($('#drops-stats'), ''); setHTML($('#drops'), '<div class="empty">Loading…</div>'); return; }
+  if (isOwnFloor(f)) renderDrops(); else renderProject(f);
+}
+
+// Project overview: where the work stands, who is on it and what shipped lately
+function renderProject(f) {
+  const tasks = S.tickets.filter(t => t.kind !== 'ask');
+  const count = (...st) => tasks.filter(t => st.includes(t.status)).length;
+  const done = tasks.filter(t => t.status === 'done').sort((a, b) => (b.shipped_at || b.updated) - (a.shipped_at || a.updated));
+  const agents = S.agents.filter(a => a.floor_id === f.id);
+  setHTML($('#drops-stats'), [
+    ['Shipped', done.length, `${count('failed')} failed`],
+    ['In flight', count('todo', 'in_progress', 'review', 'reviewing'), `${count('awaiting_deploy', 'deploying')} awaiting deploy`],
+    ['Agents', agents.length, `${agents.filter(a => a.busy).length} working now`],
+    ['Later', count('backlog'), 'ideas parked'],
+  ].map(([k, v, s]) => `<div class="card stat"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join(''));
+  setHTML($('#drops'), `<div class="two">
+    <div class="card card-pad"><h3>Project</h3>
+      <div class="muted small" style="line-height:1.9">
+        <div>${f.github ? `⎇ <a href="https://github.com/${esc(f.github)}" target="_blank">github.com/${esc(f.github)}</a>` : '<span class="pill">local only, no PRs</span>'}</div>
+        <div>Main branch: <span class="mono">${esc(f.main_branch)}</span></div>
+        <div class="mono faint">${esc(f.path)}</div>
+        <div>Team: ${agents.map(a => esc(a.name)).join(', ') || 'no agents yet'}</div>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:12px"><button class="btn sm primary" onclick="go('board')">Open Board</button>
+        <button class="btn sm" onclick="go('timeline')">Timeline</button></div></div>
+    <div class="card card-pad"><h3>Recently shipped</h3>
+      ${done.slice(0, 5).map(t => `<div class="tl-item"><span class="tl-dot"></span><div class="grow"><span class="faint">T-${t.id}</span> ${escT(t.text)}
+        <div class="faint small">${fmtAgo(t.shipped_at || t.updated)}</div></div></div>`).join('') || '<div class="empty">Nothing shipped yet</div>'}</div>
+  </div>`);
+}
+
+// Daily Drop tips: today's drop and every tip, with what has already been asked about
 function renderDrops() {
-  if (!daily) { setHTML($('#drops'), '<div class="empty">Loading…</div>'); return; }
   const own = daily.floor_id;
   const asked = daily.tips.filter(t => t.asked.length).length;
   setHTML($('#drops-stats'), [
