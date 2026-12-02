@@ -740,6 +740,43 @@ def save_attachments(ticket_id, files):
     return ATTACH_MARK + "\n".join(f"- {p}" for p in paths)
 
 
+W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def docx_text(path):
+    """Plain text of a .docx (word/document.xml): one line per paragraph,
+    one line per table row with its cell texts joined by ' | '."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read("word/document.xml"))
+
+    def para(p):                                  # text of one w:p
+        out = []
+        for el in p.iter():
+            if el.tag == W_NS + "t":
+                out.append(el.text or "")
+            elif el.tag == W_NS + "tab":
+                out.append("\t")
+        return "".join(out)
+
+    def cell(tc):                                 # a cell's paragraphs (and nested tables) on one line
+        return " ".join(s for s in blocks(tc, []) if s.strip())
+
+    def blocks(node, lines):
+        for el in node:
+            if el.tag == W_NS + "p":
+                lines.append(para(el))
+            elif el.tag == W_NS + "tbl":
+                for tr in el.findall(W_NS + "tr"):
+                    lines.append(" | ".join(cell(tc) for tc in tr.findall(W_NS + "tc")))
+            else:                                 # w:body, w:sdt, w:sdtContent, ...
+                blocks(el, lines)
+        return lines
+
+    return "\n".join(blocks(root, []))
+
+
 def attachment_note(text):
     """The attachments section of a ticket's text ('' if it has none)."""
     i = (text or "").find(ATTACH_MARK)
