@@ -8,6 +8,7 @@ Tables:
   runs     one row per Claude call: tokens, cost, duration -> the Usage page
   logs     what you see in the live log
   kv       small key/value settings (e.g. latest plan-limit info)
+  daily_drops  the daily suggestions, with their date and status (tried / skipped)
 """
 
 import json
@@ -87,6 +88,16 @@ CREATE TABLE IF NOT EXISTS messages (       -- the conversation of an "Ask" tick
     text      TEXT NOT NULL,
     tasks     TEXT,                         -- JSON list of suggested tasks the agent proposed
     ts        REAL
+);
+CREATE TABLE IF NOT EXISTS daily_drops (    -- the daily suggestions, kept so you can see how much you've caught up
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    floor_id  INTEGER,
+    day       TEXT NOT NULL,                -- "YYYY-MM-DD" the suggestion was made for
+    text      TEXT NOT NULL,
+    status    TEXT NOT NULL DEFAULT 'new',  -- new | tried | skipped
+    created   REAL,
+    updated   REAL,
+    UNIQUE (floor_id, day, text)
 );
 """
 
@@ -188,6 +199,27 @@ def claim(floor_id, from_status, to_status, agent_id, kind="task"):
         t = dict(row)
         t["status"], t["agent_id"] = to_status, agent_id
         return t
+
+
+def add_daily_drop(floor_id, day, text):
+    """Remember one suggestion for `day` ("YYYY-MM-DD"); the same suggestion twice on one day is ignored."""
+    now = time.time()
+    ex("INSERT OR IGNORE INTO daily_drops (floor_id, day, text, status, created, updated) VALUES (?,?,?,'new',?,?)",
+       (floor_id, day, text, now, now))
+
+
+def set_daily_drop_status(drop_id, status):
+    if status not in ("new", "tried", "skipped"):
+        raise ValueError(f"bad daily drop status: {status}")
+    ex("UPDATE daily_drops SET status=?, updated=? WHERE id=?", (status, time.time(), drop_id))
+
+
+def daily_drop_stats(floor_id=None):
+    """Per-day counts of new / tried / skipped, newest first -> how much you've caught up over time."""
+    where, args = ("WHERE floor_id=?", (floor_id,)) if floor_id is not None else ("", ())
+    return q(f"SELECT day, COUNT(*) AS total, "
+             f"SUM(status='tried') AS tried, SUM(status='skipped') AS skipped, SUM(status='new') AS new "
+             f"FROM daily_drops {where} GROUP BY day ORDER BY day DESC", args)
 
 
 def kv_set(key, value):
