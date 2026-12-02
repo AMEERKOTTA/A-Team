@@ -198,8 +198,27 @@ body[data-view="ask"] .fab, body[data-view="ask"] .composer-pop { display: none;
 .daily .grow { flex: 1; min-width: 0; }
 .daily[hidden] { display: none; }
 .board-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
-.board { display: grid; grid-template-columns: repeat(5, minmax(150px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 6px; }
-.col { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; min-height: 420px; display: flex; flex-direction: column; max-height: calc(100vh - 160px); }
+.board-main { min-width: 0; }
+.board-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.board-seg { margin-left: auto; }
+.board-seg button { flex: none; padding: 4px 12px; }
+/* grid: columns only take the height of their cards; empty columns fold into a slim vertical strip */
+.board { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 6px; align-items: flex-start; }
+.col { flex: 1 1 0; min-width: 200px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; max-height: calc(100vh - 200px); }
+.col.is-empty { flex: 0 0 46px; min-width: 46px; padding: 10px 0; align-items: center; opacity: .75; }
+.col.is-empty .col-head { flex-direction: column; padding: 2px 0; gap: 10px; }
+.col.is-empty .col-head .ct { writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; }
+.col.is-empty .col-head .n { margin-left: 0; order: -1; }
+.col.is-empty .col-body { display: none; }
+/* list: one stacked list grouped by status, cards become wide rows */
+.board.list { flex-direction: column; align-items: stretch; gap: 14px; }
+.lgroup { background: var(--panel-2); border: 1px solid var(--border); border-left: 3px solid var(--c); border-radius: 12px; padding: 10px 12px 4px; }
+.lgroup .lbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr)); gap: 0 10px; }
+.lgroup .tcard { display: grid; grid-template-columns: 70px minmax(0, 1fr) auto; column-gap: 12px; align-items: center; padding: 9px 11px; }
+.lgroup .tcard > * { grid-column: 2; }
+.lgroup .tcard .tid { grid-column: 1; grid-row: 1 / span 9; align-self: start; flex-wrap: wrap; }
+.lgroup .tcard .text { margin: 0 0 4px; -webkit-line-clamp: 2; }
+.lgroup .tcard .act { grid-column: 3; grid-row: 1 / span 9; margin-top: 0; }
 .col-body { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 3px 4px 0; }
 .col-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; padding: 2px 4px 10px; }
 .col-head .n { margin-left: auto; color: var(--faint); font-weight: 500; }
