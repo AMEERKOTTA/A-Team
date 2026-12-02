@@ -133,8 +133,9 @@ function renderSidebar() {
 }
 $('#acct-claude').onclick = $('#acct-github').onclick = () => go('settings');
 
-function planMeters(plan, big) {
+function planMeters(plan, big, acct) {
   const w = plan?.unifiedWindows; if (!w) return '';
+  const who = acct ? esc(acct.label) + (acct.plan ? ' · ' + esc(acct.plan) : '') : '';
   const label = { five_hour: '5-hour', seven_day: '7-day', seven_day_opus: '7-day Opus', seven_day_sonnet: '7-day Sonnet' };
   const seen = plan.seen ? 'updated ' + fmtAgo(plan.seen) : '';
   return Object.entries(w).map(([k, v]) => {
@@ -147,7 +148,7 @@ function planMeters(plan, big) {
       ? `<div class="plan-meter ${stale ? 'stale' : ''}"><div class="row"><b>${label[k] || k} window</b><span>${stale ? 'reset, no new data' : pct + '% used'}</span></div>
            <div class="bar ${hot}"><i style="width:${pct}%"></i></div>
            <div class="faint small" style="margin-top:5px">${when}</div></div>`
-      : `<div class="meter ${stale ? 'stale' : ''}" title="${when}"><div class="row"><span>${label[k] || k}</span><span>${stale ? 'reset, no new data' : pct + '%'}</span></div>
+      : `<div class="meter ${stale ? 'stale' : ''}" title="${who ? who + ' · ' : ''}${label[k] || k} window · ${when}"><div class="row"><span>${label[k] || k} window${who ? ' · ' + who : ''}</span><span>${stale ? 'reset, no new data' : pct + '%'}</span></div>
            <div class="bar ${hot}"><i style="width:${pct}%"></i></div></div>`;
   }).join('');
 }
@@ -168,7 +169,7 @@ function renderTopbar() {
   else if (view === 'usage') sub = 'Tokens, cost and plan limits across the whole team';
   else if (view === 'settings') sub = 'Accounts, workspaces and appearance';
   setHTML($('#page-sub'), sub);
-  setHTML($('#top-meters'), planMeters(S.plan, false));
+  setHTML($('#top-meters'), planMeters(S.plan, false, (S.claude_accounts || []).find(a => a.id === S.floor_claude)));
 }
 
 // ---------- BOARD ----------
@@ -403,7 +404,7 @@ function md(src) {
     if (/^```/.test(l)) {                                   // code block
       const code = []; i++;
       while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
-      i++; out += `<div class="code-wrap"><button class="copy-btn" title="Copy code" data-copy>⧉ Copy</button><pre><code>${esc(code.join('\n'))}</code></pre></div>`; continue;
+      i++; out += `<pre><code>${esc(code.join('\n'))}</code></pre>`; continue;
     }
     let m;
     if ((m = l.match(/^(#{1,6})\s+(.*)/))) { out += `<h${Math.min(m[1].length, 4)}>${inlineMd(m[2])}</h${Math.min(m[1].length, 4)}>`; i++; continue; }
@@ -512,15 +513,6 @@ function renderAsk() {
     const [mid, i] = c.dataset.pick.split(':').map(Number);
     const s = pickedTasks[mid] = pickedTasks[mid] || new Set();
     c.checked ? s.add(i) : s.delete(i); c.blur(); el._html = null; renderAsk();
-  });
-  $$('[data-copy]').forEach(b => b.onclick = async () => {
-    const text = b.nextElementSibling.textContent;  // the <pre> right after the button
-    try { await navigator.clipboard.writeText(text); }
-    catch {  // clipboard API needs a secure context; fall back for plain http
-      const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta);
-      ta.select(); document.execCommand('copy'); ta.remove();
-    }
-    toast('Copied to clipboard');
   });
   $$('[data-make]').forEach(b => b.onclick = async () => {
     const mid = +b.dataset.make, idx = [...(pickedTasks[mid] || [])];
