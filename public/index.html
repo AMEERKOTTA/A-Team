@@ -72,18 +72,17 @@
     <section class="view" id="view-board">
       <div id="board-banners"></div>
       <div class="card daily" id="daily" hidden></div>
-      <div class="board-wrap">
-        <div class="board-main">
-          <div class="board-bar"><span class="faint small" id="board-total"></span>
-            <div class="seg board-seg" id="board-layout">
-              <button data-board="grid" title="Grid view">▦ Grid</button><button data-board="list" title="List view">☰ List</button>
-            </div></div>
-          <div class="board" id="board"></div>
+      <div class="board-bar"><span class="faint small" id="board-total"></span>
+        <div class="seg board-seg" id="board-layout">
+          <button data-board="grid" title="Grid view">▦ Grid</button><button data-board="list" title="List view">☰ List</button>
         </div>
-        <div class="card logcard">
-          <div class="head"><span class="status-dot"></span>Live activity <span class="spacer" style="flex:1"></span><span class="faint small" id="log-floor"></span></div>
-          <div class="log" id="log"></div>
-        </div>
+        <button class="btn log-btn" id="log-btn" title="Live activity (L)"><span class="status-dot"></span>Live activity<span class="badge" id="log-unread"></span></button></div>
+      <div class="board" id="board"></div>
+      <!-- live activity: floating window -->
+      <div class="card logcard" id="logcard" hidden>
+        <div class="head"><span class="status-dot"></span>Live activity <span class="spacer" style="flex:1"></span><span class="faint small" id="log-floor"></span>
+          <button class="icon-btn" id="log-close" title="Close (Esc)">×</button></div>
+        <div class="log" id="log"></div>
       </div>
     </section>
 

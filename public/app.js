@@ -270,6 +270,21 @@ function renderDaily(f) {
   };
 }
 
+// live activity floating window; counts unseen lines while closed
+let logUnread = 0, logSeeded = false;
+function toggleLog(open = $('#logcard').hidden) {
+  $('#logcard').hidden = !open; $('#log-btn').classList.toggle('on', open);
+  localStorage.setItem('logOpen', open ? '1' : '');
+  if (open) { logUnread = 0; $('#log-unread').textContent = ''; $('#log').scrollTop = $('#log').scrollHeight; }
+}
+$('#log-btn').onclick = () => toggleLog();
+$('#log-close').onclick = () => toggleLog(false);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('#logcard').hidden) toggleLog(false);
+  if (e.key === 'l' && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName) && !e.ctrlKey && !e.metaKey && !e.altKey) toggleLog();
+});
+toggleLog(!!localStorage.getItem('logOpen'));
+
 let boardLayout = localStorage.getItem('boardLayout') || 'grid';
 $('#board-layout').onclick = e => {
   const b = e.target.closest('[data-board]'); if (!b) return;
@@ -302,12 +317,12 @@ function renderBoard() {
   $('#board-total').textContent = `${total} ticket${total === 1 ? '' : 's'} on the board today`;
   $$('#board-layout [data-board]').forEach(b => b.classList.toggle('on', b.dataset.board === boardLayout));
   $('#board').className = 'board ' + boardLayout;
-  // grid: kanban columns, empty ones shrink to a slim strip; list: one stacked list grouped by status
+  // grid: kanban columns; list: one stacked list grouped by status
   setHTML($('#board'), boardLayout === 'list'
     ? (groups.filter(g => g.ts.length).map(g => `<div class="lgroup" style="--c:${g.color}"><div class="col-head"><span class="dot" style="background:${g.color}"></span>${g.title}<span class="n">${g.ts.length}</span></div>
         <div class="lbody">${g.ts.map(ticketCard).join('')}</div></div>`).join('') || '<div class="empty">Nothing on the board yet. Add a ticket with the button below.</div>')
-    : groups.map(g => `<div class="col ${g.ts.length ? '' : 'is-empty'}" style="--c:${g.color}" title="${g.ts.length ? '' : g.title + ': nothing here'}"><div class="col-head"><span class="dot" style="background:${g.color}"></span><span class="ct">${g.title}</span><span class="n">${g.ts.length}</span></div>
-        <div class="col-body">${g.ts.map(ticketCard).join('')}</div></div>`).join(''));
+    : groups.map(g => `<div class="col" style="--c:${g.color}"><div class="col-head"><span class="dot" style="background:${g.color}"></span>${g.title}<span class="n">${g.ts.length}</span></div>
+        <div class="col-body">${g.ts.map(ticketCard).join('') || '<div class="empty">Nothing here</div>'}</div></div>`).join(''));
   $$('[data-deploy]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = 'Deploying…'; await api(`/api/tickets/${b.dataset.deploy}/deploy`, {}); });
   $$('[data-preview]').forEach(b => b.onclick = () => openPreview(+b.dataset.preview));
   $$('[data-retry]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.retry}/retry`, {}).then(refresh));
@@ -315,7 +330,7 @@ function renderBoard() {
 
   // live log (append only new lines)
   const log = $('#log');
-  if (logFloor !== floorId) { log.innerHTML = ''; lastLogId = 0; logFloor = floorId; }
+  if (logFloor !== floorId) { log.innerHTML = ''; lastLogId = 0; logFloor = floorId; logSeeded = false; }
   const fresh = S.logs.filter(l => l.id > lastLogId);
   if (fresh.length) {
     const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
@@ -323,7 +338,9 @@ function renderBoard() {
       `<div class="l-${l.kind}"><span class="ts">${fmtTime(l.ts)}</span> ${l.ticket_id ? 'T-' + l.ticket_id + ' ' : ''}${esc(l.text)}</div>`).join(''));
     lastLogId = fresh.at(-1).id;
     if (stick) log.scrollTop = log.scrollHeight;
+    if ($('#logcard').hidden && logSeeded) { logUnread += fresh.length; $('#log-unread').textContent = logUnread > 99 ? '99+' : logUnread; }
   }
+  logSeeded = true;
   if (!log.children.length) log.innerHTML = '<div class="faint">No activity yet. Send the team a task.</div>';
   $('#log-floor').textContent = f?.name || '';
 }
