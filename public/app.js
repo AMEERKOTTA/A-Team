@@ -90,6 +90,7 @@ function go(v) {
   $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === v));
   render();
   if (v === 'usage') loadUsage();
+  if (v === 'drops') loadDaily();
   if (v === 'settings') loadRepos();
 }
 $$('.nav-item').forEach(b => b.onclick = () => go(b.dataset.view));
@@ -131,6 +132,7 @@ function render() {
   if (view === 'team') renderTeam();
   if (view === 'ask') renderAsk();
   if (view === 'settings') renderSettings();
+  if (view === 'drops') renderDrops();
 }
 
 // ---------- sidebar + topbar ----------
@@ -197,7 +199,7 @@ $('#top-meters').onclick = e => {
 
 function renderTopbar() {
   const f = S.floors.find(x => x.id === floorId);
-  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `R&D · ${f.name}` : 'R&D', team: 'Team', usage: 'Usage', settings: 'Settings' };
+  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `R&D · ${f.name}` : 'R&D', team: 'Team', usage: 'Usage', drops: 'Daily Drop', settings: 'Settings' };
   $('#page-title').textContent = titles[view];
   $('#page-eyebrow').textContent = f && ['board', 'timeline', 'ask'].includes(view) ? 'Workspace' : 'A Team';
   let sub = '';
@@ -209,6 +211,7 @@ function renderTopbar() {
   else if (view === 'ask') sub = 'Questions are answered read-only: no branches, no PRs';
   else if (view === 'team') sub = 'Who is in each workspace and what they are doing right now';
   else if (view === 'usage') sub = 'Tokens, cost and plan limits across the whole team';
+  else if (view === 'drops') sub = `News &amp; tips for improving A Team itself. "Try it" asks R&amp;D in ${esc(daily?.floor_name || "A Team's own workspace")}`;
   else if (view === 'settings') sub = 'Accounts, workspaces and appearance';
   setHTML($('#page-sub'), sub);
   setHTML($('#top-meters'), topMeters(S.plan,(S.claude_accounts || []).find(a => a.id === S.floor_claude)));
@@ -252,21 +255,53 @@ function ticketCard(t) {
   </div>`;
 }
 
-// ---------- daily drop: one AI update a day, "Try it" asks R&D about it ----------
+// ---------- daily drop: news & tips for improving A Team itself ----------
+// Only shown on A Team's own workspace; "Try it" always asks R&D there, wherever you click it.
 let daily = null, dailyDay = '';
+function loadDaily() { return api('/api/daily').then(d => { daily = d; render(); }).catch(() => {}); }
+async function tryDrop(tip) {
+  const fid = daily?.floor_id; if (!fid) return;
+  const r = await api('/api/tickets', { floor_id: fid, text: `[Daily Drop: ${tip.title}] ${tip.try}`, kind: 'ask' });
+  toast(`R&D ticket created in ${daily.floor_name}. An agent is looking into it.`);
+  if (fid !== floorId) { floorId = fid; localStorage.setItem('floor', fid); lastLogId = 0; logFloor = null; }
+  await refresh(); openThread(r.id); loadDaily();
+}
 function renderDaily(f) {
   const today = new Date().toDateString();
-  if (dailyDay !== today) { dailyDay = today; api('/api/daily').then(d => { daily = d; renderDaily(f); }).catch(() => {}); }
+  if (dailyDay !== today) { dailyDay = today; loadDaily(); }
   const el = $('#daily');
-  el.hidden = !daily;
-  if (!daily) return;
+  el.hidden = !daily || !f || f.id !== daily.floor_id;
+  if (el.hidden) return;
   setHTML(el, `<div class="grow"><div class="eyebrow">Daily Drop · ${esc(daily.date)}</div>
     <b>${esc(daily.title)}</b> <span class="muted small">${esc(daily.summary)}</span></div>
-    <button class="btn sm primary" id="daily-try" ${f ? '' : 'disabled'}>Try it →</button>`);
-  $('#daily-try').onclick = async () => {
-    const r = await api('/api/tickets', { floor_id: floorId, text: `[Daily Drop: ${daily.title}] ${daily.try}`, kind: 'ask' });
-    toast('R&D ticket created. An agent is looking into it.'); openThread(r.id);
-  };
+    <button class="btn sm" onclick="go('drops')">All tips</button>
+    <button class="btn sm primary" id="daily-try">Try it →</button>`);
+  $('#daily-try').onclick = () => tryDrop(daily);
+}
+
+// Daily Drop overview page: today's drop and every tip, with what has already been asked about
+function renderDrops() {
+  if (!daily) { setHTML($('#drops'), '<div class="empty">Loading…</div>'); return; }
+  const own = daily.floor_id;
+  const asked = daily.tips.filter(t => t.asked.length).length;
+  setHTML($('#drops-stats'), [
+    ['Tips', daily.tips.length, 'news & tips for A Team'],
+    ['Tried', asked, `${daily.tips.length - asked} still to try`],
+    ['Today', esc(daily.title), esc(daily.date)],
+  ].map(([k, v, s]) => `<div class="card stat"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join(''));
+  setHTML($('#drops'), (own ? '' : `<div class="banner warn">Add A Team's own repo as a workspace to try these tips.<button class="btn sm" onclick="go('settings')">Open Settings</button></div>`) +
+    daily.tips.map((t, i) => `<div class="card daily ${t.today ? '' : 'tip'}">
+      <div class="grow"><div class="eyebrow">${t.today ? 'Today · ' + esc(daily.date) : 'Tip'}</div>
+        <b>${esc(t.title)}</b> <span class="muted small">${esc(t.summary)}</span>
+        <div class="faint small" style="margin-top:4px">${esc(t.try)}</div></div>
+      ${t.asked.length ? `<button class="btn sm" data-drop-open="${t.asked[0].id}">✓ Asked · T-${t.asked[0].id}</button>` : ''}
+      <button class="btn sm ${t.asked.length ? '' : 'primary'}" data-drop-try="${i}" ${own ? '' : 'disabled'}>${t.asked.length ? 'Ask again' : 'Try it →'}</button>
+    </div>`).join(''));
+  $$('[data-drop-try]').forEach(b => b.onclick = () => tryDrop(daily.tips[+b.dataset.dropTry]));
+  $$('[data-drop-open]').forEach(b => b.onclick = async () => {
+    if (floorId !== own) { floorId = own; localStorage.setItem('floor', own); lastLogId = 0; logFloor = null; await refresh(); }
+    openThread(+b.dataset.dropOpen);
+  });
 }
 
 // live activity floating window; counts unseen lines while closed
