@@ -317,6 +317,17 @@ def dev_job(agent, ticket):
         if changed:
             sh(["git", "commit", "-m", f"T-{ticket['id']}: {ticket['text'][:60]}"], wt, ticket, aid)
 
+        passed, output = run_tests(wt)
+        if not passed:
+            feedback = f"Tests failed:\n{output[-4000:]}"
+            if ticket["attempts"] + 1 < MAX_ATTEMPTS:
+                update_ticket(ticket["id"], status="todo", feedback=feedback)
+                log(ticket, "info", "Tests failed, sent back", aid)
+            else:
+                update_ticket(ticket["id"], status="failed", feedback=feedback)
+                log(ticket, "err", "Tests failed too many times. Needs a human.", aid)
+            return
+
         pr_url = ticket["pr_url"]
         if floor["github"]:
             sh(["git", "push", "-u", "origin", ticket["branch"]], wt, ticket, aid, account=floor["gh_account"])
