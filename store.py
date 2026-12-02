@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     attempts  INTEGER NOT NULL DEFAULT 0,
     feedback  TEXT,
     agent_id  INTEGER,                  -- agent currently/last working on it
+    depends_on INTEGER,                 -- ticket that must be done before this one can be claimed
     created   REAL,
     updated   REAL
 );
@@ -142,6 +143,8 @@ def init():
         if "shipped_at" not in tcols:  # when the ticket was deployed (status -> done)
             _conn.execute("ALTER TABLE tickets ADD COLUMN shipped_at REAL")
             _conn.execute("UPDATE tickets SET shipped_at=updated WHERE status='done'")
+        if "depends_on" not in tcols:  # ticket that must be done first (planned tasks run in order)
+            _conn.execute("ALTER TABLE tickets ADD COLUMN depends_on INTEGER")
     old = kv_get("plan_limits")                 # older versions kept one global plan-limit record
     if old and not kv_get("plan_limits:main"):
         kv_set("plan_limits:main", old)
@@ -192,10 +195,14 @@ def update_ticket(tid, **fields):
 
 
 def claim(floor_id, from_status, to_status, agent_id, kind="task"):
-    """Atomically take the oldest ticket in `from_status` so two agents never grab the same one."""
+    """Atomically take the oldest ticket in `from_status` so two agents never grab the same one.
+    Tickets whose `depends_on` ticket isn't done yet are skipped."""
     with _lock:
         row = _conn.execute(
-            "SELECT * FROM tickets WHERE floor_id=? AND status=? AND kind=? ORDER BY id LIMIT 1",
+            "SELECT t.* FROM tickets t LEFT JOIN tickets d ON d.id = t.depends_on "
+            "WHERE t.floor_id=? AND t.status=? AND t.kind=? "
+            "AND (t.depends_on IS NULL OR d.id IS NULL OR d.status='done') "
+            "ORDER BY t.id LIMIT 1",
             (floor_id, from_status, kind)).fetchone()
         if not row:
             return None
@@ -207,10 +214,15 @@ def claim(floor_id, from_status, to_status, agent_id, kind="task"):
 
 
 def add_tasks(floor_id, texts):
-    """Queue one dev ticket per text (used by "plan" tickets). Returns the new ticket ids."""
+    """Queue one dev ticket per text (used by "plan" tickets), each depending on the one before it.
+    Returns the new ticket ids."""
     now = time.time()
-    return [ex("INSERT INTO tickets (floor_id, text, kind, created, updated) VALUES (?,?,'task',?,?)",
-               (floor_id, text, now, now)) for text in texts]
+    ids, prev = [], None
+    for text in texts:
+        prev = ex("INSERT INTO tickets (floor_id, text, kind, depends_on, created, updated) VALUES (?,?,'task',?,?,?)",
+                  (floor_id, text, prev, now, now))
+        ids.append(prev)
+    return ids
 
 
 def add_daily_drop(floor_id, day, text):
