@@ -456,8 +456,17 @@ def review_job(agent, ticket):
             send_back_conflict(ticket, conflict, aid)
             return
         diff = sh(["git", "diff", f"{floor['main_branch']}...HEAD"], wt, ticket, aid)
-        _, tests = run_test_suite(wt)
+        passed, tests = run_test_suite(wt)
         log(ticket, "info", f"Tests: {tests.splitlines()[0]}", aid)
+        if not passed:
+            feedback = f"Tests failed after rebasing onto main:\n{tests}"
+            if ticket["attempts"] < MAX_ATTEMPTS:
+                update_ticket(ticket["id"], status="todo", feedback=feedback)
+                log(ticket, "info", "Tests failed after rebase, sent back to the developers", aid)
+            else:
+                update_ticket(ticket["id"], status="failed", feedback=feedback)
+                log(ticket, "err", "Tests failed too many times. Needs a human.", aid)
+            return
         prompt = project_notes(floor["path"]) + (f"You are {agent['name']}, the code reviewer on a small AI team.\n"
                   f"Another agent made this change for the ticket below. Check it does what the ticket asks,\n"
                   f"has no obvious bugs, and doesn't touch unrelated code. You may read repo files for context.\n\n"
