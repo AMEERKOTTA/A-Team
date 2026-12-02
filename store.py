@@ -234,6 +234,41 @@ def daily_drop_stats(floor_id=None):
              f"FROM daily_drops {where} GROUP BY day ORDER BY day DESC", args)
 
 
+def _week(col):
+    """SQL for the Monday ("YYYY-MM-DD", local time) of the week a unix timestamp falls in."""
+    return f"date({col},'unixepoch','localtime','weekday 0','-6 days')"
+
+
+def weekly_stats():
+    """Per-week tickets added / shipped / failed, review rounds, and runs / tokens / cost
+    (plus cost per model and per agent), newest week first."""
+    tok = "r.input_tokens+r.output_tokens+r.cache_read+r.cache_write"
+    weeks = {}
+
+    def week(w):
+        return weeks.setdefault(w, {"week": w, "added": 0, "shipped": 0, "failed": 0, "review_rounds": 0,
+                                    "runs": 0, "tokens": 0, "cost": 0.0, "by_model": [], "by_agent": []})
+
+    for r in q(f"SELECT {_week('created')} AS w, COUNT(*) AS n, COALESCE(SUM(attempts),0) AS rounds "
+               f"FROM tickets WHERE created IS NOT NULL GROUP BY w"):
+        week(r["w"]).update(added=r["n"], review_rounds=r["rounds"])
+    for r in q(f"SELECT {_week('updated')} AS w, SUM(status='done') AS shipped, SUM(status='failed') AS failed "
+               f"FROM tickets WHERE updated IS NOT NULL AND status IN ('done','failed') GROUP BY w"):
+        week(r["w"]).update(shipped=r["shipped"], failed=r["failed"])
+    for r in q(f"SELECT {_week('r.started')} AS w, COUNT(*) AS runs, COALESCE(SUM({tok}),0) AS tokens, "
+               f"COALESCE(SUM(r.cost_usd),0) AS cost FROM runs r WHERE r.started IS NOT NULL GROUP BY w"):
+        week(r["w"]).update(runs=r["runs"], tokens=r["tokens"], cost=r["cost"])
+    for r in q(f"SELECT {_week('r.started')} AS w, COALESCE(r.model,'default') AS model, "
+               f"COALESCE(SUM(r.cost_usd),0) AS cost FROM runs r WHERE r.started IS NOT NULL "
+               f"GROUP BY w, COALESCE(r.model,'default') ORDER BY cost DESC"):
+        week(r["w"])["by_model"].append({"model": r["model"], "cost": r["cost"]})
+    for r in q(f"SELECT {_week('r.started')} AS w, COALESCE(a.name, 'agent ' || r.agent_id) AS agent, "
+               f"COALESCE(SUM(r.cost_usd),0) AS cost FROM runs r LEFT JOIN agents a ON a.id=r.agent_id "
+               f"WHERE r.started IS NOT NULL GROUP BY w, r.agent_id ORDER BY cost DESC"):
+        week(r["w"])["by_agent"].append({"agent": r["agent"], "cost": r["cost"]})
+    return sorted(weeks.values(), key=lambda w: w["week"], reverse=True)
+
+
 def kv_set(key, value):
     ex("INSERT OR REPLACE INTO kv (key, value) VALUES (?,?)", (key, json.dumps(value)))
 

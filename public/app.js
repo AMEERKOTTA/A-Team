@@ -696,6 +696,12 @@ async function loadUsage() {
     ['Runs', r => r.runs, 'num'], ['Tokens', r => fmtN(r.tokens), 'num'], ['Cost', r => fmt$(r.cost), 'num']]));
   setHTML($('#by-model'), tbl(U.by_model, [['Model', r => `<span class="mono">${esc(r.model)}</span>`],
     ['Runs', r => r.runs, 'num'], ['Tokens', r => fmtN(r.tokens), 'num'], ['Cost', r => fmt$(r.cost), 'num']]));
+  const split = (xs, k) => xs.map(x => `${esc(x[k])} ${fmt$(x.cost)}`).join(' · ');
+  setHTML($('#by-week'), tbl(U.weeks || [], [['Week of', r => `<b>${esc(r.week)}</b>`],
+    ['Added', r => r.added, 'num'], ['Shipped', r => r.shipped, 'num'], ['Failed', r => r.failed, 'num'],
+    ['Review rounds', r => r.review_rounds, 'num'], ['Runs', r => r.runs, 'num'], ['Tokens', r => fmtN(r.tokens), 'num'],
+    ['Cost', r => fmt$(r.cost), 'num'], ['By model', r => `<span class="small">${split(r.by_model, 'model')}</span>`],
+    ['By agent', r => `<span class="small">${split(r.by_agent, 'agent')}</span>`]]));
 }
 
 // ---------- SETTINGS ----------
