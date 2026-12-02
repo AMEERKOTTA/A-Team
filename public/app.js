@@ -204,6 +204,23 @@ function ticketCard(t) {
   </div>`;
 }
 
+// ---------- daily drop: one AI update a day, "Try it" asks R&D about it ----------
+let daily = null, dailyDay = '';
+function renderDaily(f) {
+  const today = new Date().toDateString();
+  if (dailyDay !== today) { dailyDay = today; api('/api/daily').then(d => { daily = d; renderDaily(f); }).catch(() => {}); }
+  const el = $('#daily');
+  el.hidden = !daily;
+  if (!daily) return;
+  setHTML(el, `<div class="grow"><div class="eyebrow">Daily Drop · ${esc(daily.date)}</div>
+    <b>${esc(daily.title)}</b> <span class="muted small">${esc(daily.summary)}</span></div>
+    <button class="btn sm primary" id="daily-try" ${f ? '' : 'disabled'}>Try it →</button>`);
+  $('#daily-try').onclick = async () => {
+    const r = await api('/api/tickets', { floor_id: floorId, text: `[Daily Drop: ${daily.title}] ${daily.try}`, kind: 'ask' });
+    toast('R&D ticket created. An agent is looking into it.'); openThread(r.id);
+  };
+}
+
 function renderBoard() {
   const f = S.floors.find(x => x.id === floorId);
   let banners = '';
@@ -214,6 +231,7 @@ function renderBoard() {
   if (f && !S.agents.some(a => a.floor_id === f.id && a.enabled && a.role === 'dev'))
     banners += `<div class="banner warn">No active developer in this workspace. Tickets will wait.<button class="btn sm" onclick="go('team')">Hire one</button></div>`;
   setHTML($('#board-banners'), banners);
+  renderDaily(f);
   $('#composer').placeholder = !f ? 'Add a workspace first'
     : mode === 'ask' ? `Ask a question about ${f.name}. An agent answers, nothing gets changed`
     : mode === 'later' ? `An idea for ${f.name} to consider later. Agents won't start it yet`

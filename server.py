@@ -147,6 +147,31 @@ def usage():
             "accounts": claude_accounts()}
 
 
+# One AI update per day for the Board's "Daily Drop" card (rotates by date; "Try it" asks R&D)
+DAILY = [
+    {"title": "Prompt caching", "summary": "Reuse a long, stable prompt prefix across calls to cut cost and latency.",
+     "try": "Where could our agent runs benefit from prompt caching? Point to the prompts that repeat."},
+    {"title": "Structured outputs", "summary": "Ask the model for JSON that matches a schema instead of parsing free text.",
+     "try": "Which places in this codebase parse model text that could use structured (JSON schema) outputs instead?"},
+    {"title": "Extended thinking", "summary": "Let the model reason step by step before answering hard problems.",
+     "try": "Which of our tasks are hard enough that extended thinking would improve results? Suggest where to turn it on."},
+    {"title": "Tool use", "summary": "Give the model functions it can call to fetch data or take actions.",
+     "try": "What small tools could we give our agents to make them faster or more reliable here?"},
+    {"title": "MCP servers", "summary": "Model Context Protocol lets agents plug into external tools and data sources.",
+     "try": "Which MCP servers would be most useful for agents working on this workspace, and why?"},
+    {"title": "Subagents", "summary": "Split big jobs into focused subagents that each keep a small, clean context.",
+     "try": "How could we split our Dev/Reviewer flow into subagents to make tickets faster or cheaper?"},
+    {"title": "Evals", "summary": "A small set of graded examples tells you if a prompt or model change actually helps.",
+     "try": "Sketch a tiny eval set we could use to check that agent changes to this workspace don't regress."},
+]
+
+
+def daily():
+    day = time.localtime()
+    item = DAILY[(day.tm_year * 366 + day.tm_yday) % len(DAILY)]
+    return {"date": time.strftime("%Y-%m-%d", day), **item}
+
+
 # ----------------------------------------------------------------------------
 # HTTP
 # ----------------------------------------------------------------------------
@@ -176,6 +201,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(state(fid))
         if p == "/api/usage":
             return self.send(usage())
+        if p == "/api/daily":
+            return self.send(daily())
         if m := re.fullmatch(r"/api/tickets/(\d+)/changes", p):
             try:
                 return self.send(engine.changes(int(m.group(1))))
