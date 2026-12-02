@@ -35,9 +35,13 @@ HEARTBEAT_SECONDS = 3
 MAX_ATTEMPTS = 2
 CLAUDE_TIMEOUT = 20 * 60   # seconds a single Claude run may take before we stop it
 
-# What each role is allowed to do. Dev can edit files; Reviewer can only read.
-# "ask" = answering your questions: read the repo + look things up on the web, never edit.
-TOOLS = {"dev": "Read,Edit,Write,Glob,Grep,Bash","reviewer": "Read,Glob,Grep",
+# What each role is allowed to do. Dev can edit files and run tests/git inspection only;
+# Reviewer can only read. "ask" = answering your questions: read the repo + look things up
+# on the web, never edit.
+TOOLS = {"dev": "Read,Edit,Write,Glob,Grep,"
+                "Bash(npm test:*),Bash(npm run:*),Bash(python -m pytest:*),"
+                "Bash(python -m unittest:*),Bash(git status:*),Bash(git diff:*)",
+         "reviewer": "Read,Glob,Grep",
          "ask": "Read,Glob,Grep,WebSearch,WebFetch"}
 
 # Live, in-memory view of who is doing what (shown on the Team page)
