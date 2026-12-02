@@ -680,6 +680,25 @@ def attachment_note(text):
     return text[i:] if i >= 0 else ""
 
 
+A_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+
+
+def pptx_text(path):
+    """Text of a .pptx: a '## Slide N' heading per ppt/slides/slideN.xml (in number order),
+    then that slide's a:t text, one line per a:p paragraph."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+    out = []
+    with zipfile.ZipFile(path) as z:
+        slides = sorted((int(m.group(1)), n) for n in z.namelist()
+                        if (m := re.fullmatch(r"ppt/slides/slide(\d+)\.xml", n)))
+        for num, name in slides:                  # slide10 after slide2
+            root = ET.fromstring(z.read(name))
+            lines = ["".join(t.text or "" for t in p.iter(A_NS + "t")) for p in root.iter(A_NS + "p")]
+            out.append("\n".join([f"## Slide {num}"] + [s for s in lines if s.strip()]))
+    return "\n\n".join(out)
+
+
 # ----------------------------------------------------------------------------
 # Plan mode: split one big request into 3-7 dev tickets
 # ----------------------------------------------------------------------------
