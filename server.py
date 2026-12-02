@@ -245,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
                 text = (d.get("text") or "").strip()
                 if not text:
                     raise ValueError("Write a task first")
-                now, kind = time.time(), ("ask" if d.get("kind") == "ask" else "task")
+                now, kind = time.time(), (d.get("kind") if d.get("kind") in ("ask", "plan") else "task")
                 status = "backlog" if kind == "task" and d.get("later") else "todo"   # backlog = parked, agents ignore it
                 tid = store.ex("INSERT INTO tickets (floor_id, text, kind, status, created, updated) VALUES (?,?,?,?,?,?)",
                                (int(d["floor_id"]), text, kind, status, now, now))
