@@ -104,6 +104,7 @@ body { overflow: hidden; }
 .pill.ok { background: var(--green-soft); color: var(--green); border-color: transparent; }
 .pill.warn { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
 .pill.bad { background: var(--red-soft); color: var(--red); border-color: transparent; }
+.pill.tests { font-size: 10.5px; padding: 0 7px; margin-left: 4px; }
 .banner { padding: 11px 14px; border-radius: 10px; margin-bottom: 16px; font-size: 13px; display: flex; gap: 10px; align-items: center; }
 .banner.warn { background: var(--amber-soft); color: var(--amber); }
 .banner.bad { background: var(--red-soft); color: var(--red); }

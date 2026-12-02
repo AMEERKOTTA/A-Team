@@ -205,8 +205,10 @@ function ticketCard(t) {
   }[t.status];
   const link = t.pr_url ? `<a href="${esc(t.pr_url)}" target="_blank">PR #${esc(t.pr_url.split('/').pop())}</a>`
     : t.branch ? `<span class="mono faint">${esc(t.branch)}</span>` : '';
+  const tests = ['review', 'reviewing', 'awaiting_deploy', 'deploying'].includes(t.status) && t.tests
+    ? `<span class="pill tests ${t.tests === 'passed' ? 'ok' : 'bad'}">${t.tests === 'passed' ? '✓ tests passed' : '✗ tests failed'}</span>` : '';
   return `<div class="tcard ${t.status === 'failed' ? 'failed' : ''} ${working ? 'working' : ''}">
-    <div class="tid">T-${t.id} ${t.attempts > 1 ? `<span class="pill warn">attempt ${t.attempts}</span>` : ''}
+    <div class="tid">T-${t.id} ${t.attempts > 1 ? `<span class="pill warn">attempt ${t.attempts}</span>` : ''}${tests}
       ${['todo', 'failed', 'done'].includes(t.status) ? `<button class="icon-btn x" title="Remove" data-del="${t.id}">×</button>` : ''}</div>
     <div class="text">${esc(t.text)}</div>
     <div class="meta">

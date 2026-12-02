@@ -137,6 +137,8 @@ def init():
             _conn.execute("ALTER TABLE tickets ADD COLUMN kind TEXT NOT NULL DEFAULT 'task'")
         if "session_id" not in tcols:  # Claude session, so follow-up questions keep context
             _conn.execute("ALTER TABLE tickets ADD COLUMN session_id TEXT")
+        if "tests" not in tcols:       # last test run result: passed | failed | NULL (not run)
+            _conn.execute("ALTER TABLE tickets ADD COLUMN tests TEXT")
     old = kv_get("plan_limits")                 # older versions kept one global plan-limit record
     if old and not kv_get("plan_limits:main"):
         kv_set("plan_limits:main", old)
