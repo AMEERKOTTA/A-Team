@@ -289,6 +289,28 @@ def run_tests(wt):
     return p.returncode == 0, (p.stdout + p.stderr).strip()
 
 
+def rebase_on_main(floor, ticket, wt, agent_id=None):
+    """Rebase the ticket branch onto main. Returns None if fine, or the conflict output.
+    If the branch moved and the floor is on GitHub, force-push it so the PR matches."""
+    before = sh(["git", "rev-parse", "HEAD"], wt, show=False)
+    log(ticket, "cmd", f"$ git rebase {floor['main_branch']}", agent_id)
+    p = subprocess.run(["git", "rebase", floor["main_branch"]], cwd=wt, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace")
+    if p.returncode != 0:
+        subprocess.run(["git", "rebase", "--abort"], cwd=wt, capture_output=True)
+        return (p.stdout + p.stderr).strip()[-4000:]
+    if floor["github"] and sh(["git", "rev-parse", "HEAD"], wt, show=False) != before:
+        sh(["git", "push", "--force-with-lease", "origin", ticket["branch"]], wt, ticket, agent_id,
+           account=floor["gh_account"])
+    return None
+
+
+def send_back_conflict(ticket, conflict, agent_id=None):
+    update_ticket(ticket["id"], status="todo",
+                  feedback=f"Rebasing onto main hit a conflict. Resolve it against the latest main:\n{conflict}")
+    log(ticket, "info", "Rebase conflict with main, sent back to the developers", agent_id)
+
+
 # ----------------------------------------------------------------------------
 # The two roles
 # ----------------------------------------------------------------------------
@@ -369,6 +391,10 @@ def review_job(agent, ticket):
     try:
         log(ticket, "info", f"{agent['name']} is reviewing T-{ticket['id']}", aid)
         wt = ensure_worktree(floor, ticket, aid)
+        conflict = rebase_on_main(floor, ticket, wt, aid)
+        if conflict:
+            send_back_conflict(ticket, conflict, aid)
+            return
         diff = sh(["git", "diff", f"{floor['main_branch']}...HEAD"], wt, ticket, aid)
         tests = test_summary(wt)
         log(ticket, "info", f"Tests: {tests.splitlines()[0]}", aid)
@@ -573,6 +599,10 @@ def deploy(ticket_id):
     floor = store.one("SELECT * FROM floors WHERE id=?", (t["floor_id"],))
     update_ticket(t["id"], status="deploying")
     try:
+        conflict = rebase_on_main(floor, t, ensure_worktree(floor, t, None))
+        if conflict:
+            send_back_conflict(t, conflict)
+            return
         remove_worktree(floor, t)
         with git_lock(floor["id"]):
             if floor["github"] and t["pr_url"]:
