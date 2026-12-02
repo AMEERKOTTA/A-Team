@@ -257,7 +257,7 @@ class Handler(BaseHTTPRequestHandler):
         match parts:
             # --- tickets ---
             case ["api", "tickets"]:
-                text = (d.get("text") or "").strip()
+                text = (d.get("text") or "").strip() or ("See the attached files." if d.get("attachments") else "")
                 if not text:
                     raise ValueError("Write a task first")
                 now, kind = time.time(), (d.get("kind") if d.get("kind") in ("ask", "plan") else "task")
@@ -276,7 +276,7 @@ class Handler(BaseHTTPRequestHandler):
                           ("You asked: " if kind == "ask" else "Saved for later: " if status == "backlog" else "You: ") + f'"{text}"')
                 return {"id": tid}
             case ["api", "tickets", tid, "reply"]:          # follow-up question in an Ask thread
-                text = (d.get("text") or "").strip()
+                text = (d.get("text") or "").strip() or ("See the attached files." if d.get("attachments") else "")
                 t = store.one("SELECT * FROM tickets WHERE id=? AND kind='ask'", (int(tid),))
                 if not t or not text:
                     raise ValueError("Write a message first")
