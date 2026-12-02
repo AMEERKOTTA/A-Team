@@ -976,6 +976,13 @@ def deploy(ticket_id):
         update_ticket(t["id"], status="awaiting_deploy")
 
 
+def deploy_all(ticket_ids):
+    """Deploy several approved tickets in order. One at a time, so each rebases onto
+    the main that already has the previous ones merged."""
+    for tid in ticket_ids:
+        deploy(tid)
+
+
 # ----------------------------------------------------------------------------
 # Self-update: when the team ships a change to A Team itself, apply it to the
 # running app (pull the code, and restart if server code changed).

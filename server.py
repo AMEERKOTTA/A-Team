@@ -319,6 +319,9 @@ class Handler(BaseHTTPRequestHandler):
                                   + f'"{tasks[i]["text"][:100]}"')
                 store.ex("UPDATE messages SET tasks=? WHERE id=?", (json.dumps(tasks), m["id"]))
                 return {"created": made}
+            case ["api", "tickets", "deploy_all"]:         # ship every approved ticket, one after another
+                ids = [int(i) for i in d.get("ids", [])]
+                threading.Thread(target=engine.deploy_all, args=(ids,), daemon=True).start()
             case ["api", "tickets", tid, "deploy"]:
                 threading.Thread(target=engine.deploy, args=(int(tid),), daemon=True).start()
             case ["api", "tickets", tid, "retry"]:
