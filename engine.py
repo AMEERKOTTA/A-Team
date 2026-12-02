@@ -22,6 +22,8 @@ import sys
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
@@ -648,6 +650,70 @@ def ask_job(agent, ticket):
 # ----------------------------------------------------------------------------
 # Attachments: any file (image, PDF, doc, zip…) sent with a task / plan / R&D / later
 # ----------------------------------------------------------------------------
+TEXT_EXTS = {".txt", ".md", ".csv", ".tsv", ".json", ".log", ".xml", ".html", ".htm", ".yml", ".yaml"}
+
+
+def extract_text(path):
+    """The text of a plain-text, .docx, .pptx or .xlsx file, or None if the type isn't supported
+    (or the file can't be read)."""
+    path = Path(path)
+    ext = path.suffix.lower()
+    if ext in TEXT_EXTS:
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+    if ext not in (".docx", ".pptx", ".xlsx"):
+        return None
+
+    def paras(xml, tag):                           # text of each <tag> paragraph / row, one per line
+        root = ET.fromstring(xml)
+        lines = []
+        for p in root.iter(tag):
+            lines.append("".join(t.text or "" for t in p.iter() if t.tag.endswith("}t")))
+        return lines
+
+    def num(name):                                 # slide10.xml sorts after slide2.xml
+        m = re.search(r"(\d+)\.xml$", name)
+        return int(m.group(1)) if m else 0
+
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            if ext == ".docx":
+                W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+                return "\n".join(paras(z.read("word/document.xml"), W + "p"))
+            if ext == ".pptx":
+                A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+                slides = sorted((n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)), key=num)
+                return "\n\n".join("\n".join(paras(z.read(s), A + "p")) for s in slides)
+            # .xlsx: shared strings + each sheet's cells, tab-separated per row
+            S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+            shared = paras(z.read("xl/sharedStrings.xml"), S + "si") if "xl/sharedStrings.xml" in names else []
+            sheets = sorted((n for n in names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)), key=num)
+            out = []
+            for s in sheets:
+                rows = []
+                for row in ET.fromstring(z.read(s)).iter(S + "row"):
+                    cells = []
+                    for c in row.iter(S + "c"):
+                        v = c.find(S + "v")
+                        if c.get("t") == "inlineStr":
+                            cells.append("".join(t.text or "" for t in c.iter(S + "t")))
+                        elif v is None or v.text is None:
+                            cells.append("")
+                        elif c.get("t") == "s":
+                            i = int(v.text)
+                            cells.append(shared[i] if i < len(shared) else "")
+                        else:
+                            cells.append(v.text)
+                    rows.append("\t".join(cells))
+                out.append("\n".join(rows))
+            return "\n\n".join(out)
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile, ET.ParseError):
+        return None
+
+
 def save_attachments(ticket_id, files):
     """files: [{"name": "spec.pdf", "data": "<base64 or data: URL>"}].
     Saves them under attachments/<ticket_id>/ and returns the text to append to the prompt ('' if none)."""
