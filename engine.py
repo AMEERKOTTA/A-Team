@@ -783,6 +783,55 @@ def attachment_note(text):
     return text[i:] if i >= 0 else ""
 
 
+S_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+
+
+def xlsx_text(path):
+    """Plain text of an .xlsx: each xl/worksheets/sheetN.xml in number order under a '## Sheet N'
+    heading, one line per row with its cell values joined by ' | ' (shared strings resolved)."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    def text(el):                                 # an <si> / <is>: its <t>s, skipping phonetic hints
+        skip = {t for r in el.iter(S_NS + "rPh") for t in r.iter(S_NS + "t")}
+        return "".join(t.text or "" for t in el.iter(S_NS + "t") if t not in skip)
+
+    def col(ref):                                 # "C7" -> 2
+        n = 0
+        for ch in re.match(r"[A-Z]*", ref or "").group():
+            n = n * 26 + ord(ch) - 64
+        return n - 1
+
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        shared = ([text(si) for si in ET.fromstring(z.read("xl/sharedStrings.xml")).iter(S_NS + "si")]
+                  if "xl/sharedStrings.xml" in names else [])
+        sheets = sorted((int(m.group(1)), n) for n in names
+                        if (m := re.fullmatch(r"xl/worksheets/sheet(\d+)\.xml", n)))
+        out = []
+        for num, name in sheets:
+            lines = [f"## Sheet {num}"]
+            for row in ET.fromstring(z.read(name)).iter(S_NS + "row"):
+                cells = []
+                for c in row.findall(S_NS + "c"):
+                    v, t = c.find(S_NS + "v"), c.get("t")
+                    if t == "inlineStr":
+                        val = text(c.find(S_NS + "is")) if c.find(S_NS + "is") is not None else ""
+                    elif v is None or v.text is None:
+                        val = ""
+                    elif t == "s":
+                        i = int(v.text)
+                        val = shared[i] if 0 <= i < len(shared) else ""
+                    else:
+                        val = v.text
+                    i = col(c.get("r"))
+                    cells += [""] * (i - len(cells))   # skipped (empty) columns keep their place
+                    cells.append(val)
+                lines.append(" | ".join(cells))
+            out.append("\n".join(lines))
+    return "\n\n".join(out)
+
+
 # ----------------------------------------------------------------------------
 # Plan mode: split one big request into 3-7 dev tickets
 # ----------------------------------------------------------------------------
