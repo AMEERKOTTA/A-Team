@@ -197,21 +197,13 @@ body[data-view="ask"] .fab, body[data-view="ask"] .composer-pop { display: none;
 .daily { display: flex; gap: 14px; align-items: center; padding: 12px 16px; margin-bottom: 16px; border-left: 3px solid var(--accent); }
 .daily .grow { flex: 1; min-width: 0; }
 .daily[hidden] { display: none; }
-.board-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
-.board-main { min-width: 0; }
 .board-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .board-seg { margin-left: auto; }
 .board-seg button { flex: none; padding: 4px 12px; }
-/* grid: columns only take the height of their cards; empty columns fold into a slim vertical strip */
-.board { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 6px; align-items: flex-start; }
-.col { flex: 1 1 0; min-width: 200px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; max-height: calc(100vh - 200px); }
-.col.is-empty { flex: 0 0 46px; min-width: 46px; padding: 10px 0; align-items: center; opacity: .75; }
-.col.is-empty .col-head { flex-direction: column; padding: 2px 0; gap: 10px; }
-.col.is-empty .col-head .ct { writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; }
-.col.is-empty .col-head .n { margin-left: 0; order: -1; }
-.col.is-empty .col-body { display: none; }
+.board { display: grid; grid-template-columns: repeat(5, minmax(150px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 6px; }
+.col { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; min-height: 420px; display: flex; flex-direction: column; max-height: calc(100vh - 200px); }
 /* list: one stacked list grouped by status, cards become wide rows */
-.board.list { flex-direction: column; align-items: stretch; gap: 14px; }
+.board.list { display: flex; flex-direction: column; gap: 14px; }
 .lgroup { background: var(--panel-2); border: 1px solid var(--border); border-left: 3px solid var(--c); border-radius: 12px; padding: 10px 12px 4px; }
 .lgroup .lbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr)); gap: 0 10px; }
 .lgroup .tcard { display: grid; grid-template-columns: 70px minmax(0, 1fr) auto; column-gap: 12px; align-items: center; padding: 9px 11px; }
@@ -239,9 +231,22 @@ body[data-view="ask"] .fab, body[data-view="ask"] .composer-pop { display: none;
 .tcard .doing { font-size: 11.5px; color: var(--amber); margin-top: 7px; }
 .tcard .fb { font-size: 11.5px; color: var(--muted); margin-top: 7px; border-left: 2px solid var(--border-2); padding-left: 7px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 
-.logcard { display: flex; flex-direction: column; height: calc(100vh - 160px); min-height: 420px; position: sticky; top: 0; }
-.logcard .head { padding: 12px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
-.log { flex: 1; overflow: auto; padding: 10px 14px; font-family: "Cascadia Code", Consolas, monospace; font-size: 11.5px; line-height: 1.65; background: var(--log-bg); border-radius: 0 0 12px 12px; }
+/* live activity: floating window, opened from the board bar */
+.log-btn { display: inline-flex; align-items: center; gap: 7px; }
+.log-btn.on { border-color: var(--accent); color: var(--accent); }
+.log-btn .badge { min-width: 18px; padding: 0 5px; border-radius: 99px; background: var(--accent); color: #fff; font-size: 10.5px; line-height: 18px; text-align: center; }
+.log-btn .badge:empty { display: none; }
+.logcard { position: fixed; left: 24px; bottom: 24px; z-index: 42; width: min(560px, calc(100vw - 48px)); height: min(520px, calc(100vh - 120px));
+  display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; border: 1px solid var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 18px 50px rgba(0,0,0,.3); animation: slide .15s ease; }
+.logcard[hidden] { display: none; }
+.logcard .head { padding: 11px 12px 11px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel)); }
+.logcard .head .status-dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 25%, transparent); animation: pulse 1.6s infinite; }
+.logcard .head .icon-btn { margin-left: 4px; }
+.log { flex: 1; overflow: auto; padding: 10px 14px; font-family: "Cascadia Code", Consolas, monospace; font-size: 11.5px; line-height: 1.65; background: var(--log-bg); }
+.log > div { padding: 1px 0 1px 8px; border-left: 2px solid transparent; }
+.log > div:hover { border-left-color: var(--border-2); background: color-mix(in srgb, var(--panel-2) 50%, transparent); }
 .log div { white-space: pre-wrap; word-break: break-word; }
 .log .ts { color: var(--faint); }
 .l-cmd { color: var(--blue); } .l-ok { color: var(--green); } .l-ai { color: var(--accent); } .l-me { color: var(--amber); } .l-err { color: var(--red); } .l-info { color: var(--muted); }
@@ -424,5 +429,5 @@ table.t .num { text-align: right; font-variant-numeric: tabular-nums; }
 .toast.err { border-color: var(--red); color: var(--red); }
 @keyframes slide { from { transform: translateY(8px); opacity: 0; } }
 
-@media (max-width: 1250px) { .board-wrap { grid-template-columns: 1fr; } .logcard { height: 360px; position: static; } }
+@media (max-width: 700px) { .logcard { left: 12px; bottom: 12px; width: calc(100vw - 24px); } }
 @media (max-width: 900px) { .app { grid-template-columns: minmax(0, 1fr); } .sidebar { display: none; } .two, .docs-wrap { grid-template-columns: 1fr; } .meters { display: none; } }
