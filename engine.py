@@ -36,6 +36,8 @@ ATTACH_MARK = "\n\nATTACHMENTS (read these files with the Read tool):\n"
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 HEARTBEAT_SECONDS = 3
 MAX_ATTEMPTS = 2
+MAX_TICKET_TOKENS = 1_500_000   # a ticket that has used more than this is stopped for good
+CONFLICT_PREFIX = "Rebasing onto main hit a conflict"
 CLAUDE_TIMEOUT = 20 * 60   # seconds a single Claude run may take before we stop it
 
 # What each role is allowed to do. Dev can edit files and run tests/git inspection only;
@@ -347,18 +349,29 @@ def run_test_suite(wt):
     return False, f"FAILED (exit {p.returncode}):\n{out[-4000:]}"
 
 
-def rebase_on_main(floor, ticket, wt, agent_id=None):
+def rebase_on_main(floor, ticket, wt, agent_id=None, keep_conflict=False):
     """Rebase the ticket branch onto main. Returns None if fine, or the conflict output.
-    If the branch moved and the floor is on GitHub, force-push it so the PR matches."""
+    If the branch moved and the floor is on GitHub, force-push it so the PR matches.
+    keep_conflict: squash the branch to one commit first and, on conflict, leave the rebase
+    stopped with the markers in place and return the list of conflicted files instead."""
     before = sh(["git", "rev-parse", "HEAD"], wt, show=False)
     base = floor["main_branch"]
     if floor["github"]:
         sh(["git", "fetch", "origin"], wt, ticket, agent_id, account=floor["gh_account"])
         base = f"origin/{base}"
+    if keep_conflict:   # one commit = at most one conflict stop to resolve
+        fork = sh(["git", "merge-base", "HEAD", base], wt, show=False)
+        if fork != before:
+            sh(["git", "reset", "--soft", fork], wt, show=False)
+            sh(["git", "commit", "-m", f"T-{ticket['id']}: {ticket['text'][:60]}"], wt, show=False)
     log(ticket, "cmd", f"$ git rebase {base}", agent_id)
     p = subprocess.run(["git", "rebase", base], cwd=wt, capture_output=True,
                        text=True, encoding="utf-8", errors="replace")
     if p.returncode != 0:
+        if keep_conflict:
+            files = sh(["git", "diff", "--name-only", "--diff-filter=U"], wt, show=False).splitlines()
+            if files:
+                return files
         subprocess.run(["git", "rebase", "--abort"], cwd=wt, capture_output=True)
         return (p.stdout + p.stderr).strip()[-4000:]
     if floor["github"] and sh(["git", "rev-parse", "HEAD"], wt, show=False) != before:
@@ -368,9 +381,30 @@ def rebase_on_main(floor, ticket, wt, agent_id=None):
 
 
 def send_back_conflict(ticket, conflict, agent_id=None):
-    update_ticket(ticket["id"], status="todo",
-                  feedback=f"Rebasing onto main hit a conflict. Resolve it against the latest main:\n{conflict}")
+    feedback = f"{CONFLICT_PREFIX}. Resolve it against the latest main:\n{conflict}"
+    if ticket["attempts"] >= MAX_ATTEMPTS:
+        update_ticket(ticket["id"], status="failed", feedback=feedback)
+        log(ticket, "err", "Conflicts with main too many times. Needs a human.", agent_id)
+        return
+    update_ticket(ticket["id"], status="todo", feedback=feedback)
     log(ticket, "info", "Rebase conflict with main, sent back to the developers", agent_id)
+
+
+def ticket_tokens(ticket_id):
+    r = store.one("SELECT COALESCE(SUM(input_tokens+output_tokens+cache_read+cache_write),0) AS n "
+                  "FROM runs WHERE ticket_id=?", (ticket_id,))
+    return r["n"]
+
+
+def stop_if_over_tokens(ticket, agent_id=None):
+    """Fail the ticket for good (no auto-retry) once it has used more than MAX_TICKET_TOKENS."""
+    used = ticket_tokens(ticket["id"])
+    if used <= MAX_TICKET_TOKENS:
+        return False
+    update_ticket(ticket["id"], status="failed",
+                  feedback=f"failed - token limit: used {used:,} tokens (limit {MAX_TICKET_TOKENS:,}). Needs a human.")
+    log(ticket, "err", f"Token limit reached ({used:,} tokens). Stopped, needs a human.", agent_id)
+    return True
 
 
 def project_notes(repo):
@@ -390,16 +424,38 @@ def project_notes(repo):
 def dev_job(agent, ticket):
     floor = store.one("SELECT * FROM floors WHERE id=?", (ticket["floor_id"],))
     aid = agent["id"]
+    rebased = conflicted = None
     try:
+        if stop_if_over_tokens(ticket, aid):
+            return
         update_ticket(ticket["id"], attempts=ticket["attempts"] + 1)
         log(ticket, "info", f"{agent['name']} picked up T-{ticket['id']}", aid)
         wt = ensure_worktree(floor, ticket, aid)
 
+        feedback = ticket["feedback"]
+        if feedback and feedback.startswith(CONFLICT_PREFIX):
+            # rebase first so the conflict is resolved against the latest main, not the old base
+            rebased = True
+            conflict = rebase_on_main(floor, ticket, wt, aid, keep_conflict=True)
+            if isinstance(conflict, list):
+                conflicted = conflict
+                feedback = (f"{CONFLICT_PREFIX}. A rebase onto the latest main is in progress in this worktree "
+                            f"and stopped with conflict markers in these files:\n"
+                            + "".join(f"- {f}\n" for f in conflicted)
+                            + "Resolve every conflict (remove all <<<<<<< ======= >>>>>>> markers), keeping "
+                              "both main's changes and this ticket's intent. Don't run git commands.")
+            elif conflict:
+                raise StepError(f"Rebase onto main failed:\n{conflict}")
+            else:
+                feedback = "The branch was rebased onto the latest main cleanly. Check the ticket still works."
+
         prompt = project_notes(floor["path"]) + (f"You are {agent['name']}, a developer on a small AI team.\n"
                   f"Complete this ticket in the current repository.\n\n"
                   f"TICKET T-{ticket['id']}:\n{ticket['text']}\n")
-        if ticket["feedback"]:
-            prompt += f"\nThe reviewer rejected your previous attempt. Fix this:\n{ticket['feedback']}\n"
+        if conflicted:
+            prompt += f"\n{feedback}\n"
+        elif feedback:
+            prompt += f"\nThe reviewer rejected your previous attempt. Fix this:\n{feedback}\n"
         prompt += ("\nBefore replying, run the project's tests (e.g. `python -m unittest discover -s tests` "
                    "if there is a tests/ folder) and fix any failures.")
         prompt += "\nKeep changes small and focused. When done, reply with a 2-3 line summary of what you changed."
@@ -418,6 +474,18 @@ def dev_job(agent, ticket):
         log(ticket, "ai", f"{agent['name']} › {summary}", aid)
 
         sh(["git", "add", "-A"], wt, show=False)
+        if conflicted:
+            left = [f for f in conflicted if (Path(wt) / f).is_file()
+                    and "<<<<<<< " in (Path(wt) / f).read_text(encoding="utf-8", errors="replace")]
+            if left:
+                subprocess.run(["git", "rebase", "--abort"], cwd=wt, capture_output=True)
+                raise StepError("Conflict markers still left in: " + ", ".join(left))
+            p = subprocess.run(["git", "rebase", "--continue"], cwd=wt, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", env={**os.environ, "GIT_EDITOR": "true"})
+            if p.returncode != 0:
+                subprocess.run(["git", "rebase", "--abort"], cwd=wt, capture_output=True)
+                raise StepError(f"git rebase --continue failed: {(p.stderr or p.stdout).strip()[:600]}")
+            log(ticket, "ok", "Conflicts resolved, rebase onto main finished", aid)
         changed = sh(["git", "status", "--porcelain"], wt, show=False)
         if not changed and ticket["attempts"] == 0:
             raise StepError("The agent made no changes")
@@ -437,7 +505,8 @@ def dev_job(agent, ticket):
 
         pr_url = ticket["pr_url"]
         if floor["github"]:
-            sh(["git", "push", "-u", "origin", ticket["branch"]], wt, ticket, aid, account=floor["gh_account"])
+            push = ["git", "push", "-u"] + (["--force-with-lease"] if rebased else []) + ["origin", ticket["branch"]]
+            sh(push, wt, ticket, aid, account=floor["gh_account"])
             if not pr_url:
                 pr_url = sh(["gh", "pr", "create", "--base", floor["main_branch"], "--head", ticket["branch"],
                              "--title", f"T-{ticket['id']}: {ticket['text'][:70]}",
@@ -446,6 +515,8 @@ def dev_job(agent, ticket):
                 log(ticket, "ok", f"PR opened: {pr_url}", aid)
         update_ticket(ticket["id"], status="review", pr_url=pr_url)
     except Exception as e:
+        if conflicted:   # don't leave the worktree stuck mid-rebase
+            subprocess.run(["git", "rebase", "--abort"], cwd=worktree_path(ticket), capture_output=True)
         log(ticket, "err", str(e), aid)
         update_ticket(ticket["id"], status="failed")
 
@@ -471,6 +542,8 @@ def review_job(agent, ticket):
     floor = store.one("SELECT * FROM floors WHERE id=?", (ticket["floor_id"],))
     aid = agent["id"]
     try:
+        if stop_if_over_tokens(ticket, aid):
+            return
         log(ticket, "info", f"{agent['name']} is reviewing T-{ticket['id']}", aid)
         wt = ensure_worktree(floor, ticket, aid)
         conflict = rebase_on_main(floor, ticket, wt, aid)
