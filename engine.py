@@ -280,13 +280,31 @@ def remove_worktree(floor, ticket):
                            cwd=floor["path"], capture_output=True)
 
 
-def run_tests(wt):
-    """Run unittest discovery in the worktree's tests/ folder. Returns (passed, output)."""
-    if not (Path(wt) / "tests").is_dir():
-        return True, "No tests/ folder; skipped."
-    p = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=wt,
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return p.returncode == 0, (p.stdout + p.stderr).strip()
+def run_test_suite(wt):
+    """Run the repo's tests (npm test, pytest or unittest, whichever is present).
+    Returns (passed, summary): summary is the pass line, or the failing output."""
+    wt = Path(wt)
+    pkg = wt / "package.json"
+    try:
+        if pkg.exists() and (json.loads(pkg.read_text(encoding="utf-8")).get("scripts") or {}).get("test"):
+            cmd = [shutil.which("npm") or "npm", "test", "--silent"]
+        elif (any(wt.glob("test*/**/*.py")) or any(wt.glob("**/test_*.py"))) and \
+                subprocess.run([sys.executable, "-c", "import pytest"], capture_output=True).returncode == 0:
+            cmd = [sys.executable, "-m", "pytest", "-q"]
+        elif (wt / "tests").is_dir():
+            cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests"]
+        else:
+            return True, "No test suite found."
+        p = subprocess.run(cmd, cwd=wt, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=600)
+    except subprocess.TimeoutExpired:
+        return False, "FAILED: tests timed out after 600s"
+    except Exception as e:
+        return False, f"FAILED: could not run tests: {e}"
+    out = (p.stdout + p.stderr).strip()
+    if p.returncode == 0:
+        return True, "PASSED: " + (out.splitlines()[-1] if out else "all tests passed")
+    return False, f"FAILED (exit {p.returncode}):\n{out[-4000:]}"
 
 
 # ----------------------------------------------------------------------------
@@ -319,9 +337,9 @@ def dev_job(agent, ticket):
         if changed:
             sh(["git", "commit", "-m", f"T-{ticket['id']}: {ticket['text'][:60]}"], wt, ticket, aid)
 
-        passed, output = run_tests(wt)
+        passed, tests = run_test_suite(wt)
         if not passed:
-            feedback = f"Tests failed:\n{output[-4000:]}"
+            feedback = f"Tests failed:\n{tests}"
             if ticket["attempts"] + 1 < MAX_ATTEMPTS:
                 update_ticket(ticket["id"], status="todo", feedback=feedback)
                 log(ticket, "info", "Tests failed, sent back", aid)
@@ -345,26 +363,6 @@ def dev_job(agent, ticket):
         update_ticket(ticket["id"], status="failed")
 
 
-def test_summary(wt):
-    """Run the repo's tests (npm test or pytest, if present) and summarise: pass line, or failing output."""
-    pkg = Path(wt) / "package.json"
-    try:
-        if pkg.exists() and (json.loads(pkg.read_text(encoding="utf-8")).get("scripts") or {}).get("test"):
-            cmd = [shutil.which("npm") or "npm", "test", "--silent"]
-        elif any(Path(wt).glob("test*/**/*.py")) or any(Path(wt).glob("**/test_*.py")):
-            cmd = [shutil.which("python") or "python", "-m", "pytest", "-q"]
-        else:
-            return "No test suite found."
-        p = subprocess.run(cmd, cwd=wt, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=600)
-    except Exception as e:
-        return f"Could not run tests: {e}"
-    out = (p.stdout + p.stderr).strip()
-    if p.returncode == 0:
-        return "PASSED: " + (out.splitlines()[-1] if out else "all tests passed")
-    return f"FAILED (exit {p.returncode}):\n{out[-4000:]}"
-
-
 def review_job(agent, ticket):
     floor = store.one("SELECT * FROM floors WHERE id=?", (ticket["floor_id"],))
     aid = agent["id"]
@@ -372,7 +370,7 @@ def review_job(agent, ticket):
         log(ticket, "info", f"{agent['name']} is reviewing T-{ticket['id']}", aid)
         wt = ensure_worktree(floor, ticket, aid)
         diff = sh(["git", "diff", f"{floor['main_branch']}...HEAD"], wt, ticket, aid)
-        tests = test_summary(wt)
+        _, tests = run_test_suite(wt)
         log(ticket, "info", f"Tests: {tests.splitlines()[0]}", aid)
         prompt = (f"You are {agent['name']}, the code reviewer on a small AI team.\n"
                   f"Another agent made this change for the ticket below. Check it does what the ticket asks,\n"
