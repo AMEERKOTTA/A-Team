@@ -351,6 +351,17 @@ def send_back_conflict(ticket, conflict, agent_id=None):
     log(ticket, "info", "Rebase conflict with main, sent back to the developers", agent_id)
 
 
+def project_notes(repo):
+    """Return a "Project notes" prompt header from CLAUDE.md or AGENTS.md in the repo root, or ""."""
+    for name in ("CLAUDE.md", "AGENTS.md"):
+        f = Path(repo) / name
+        if f.is_file():
+            text = f.read_text(encoding="utf-8", errors="replace").strip()
+            if text:
+                return f"Project notes ({name}):\n{text}\n\n"
+    return ""
+
+
 # ----------------------------------------------------------------------------
 # The two roles
 # ----------------------------------------------------------------------------
@@ -362,7 +373,7 @@ def dev_job(agent, ticket):
         log(ticket, "info", f"{agent['name']} picked up T-{ticket['id']}", aid)
         wt = ensure_worktree(floor, ticket, aid)
 
-        prompt = (f"You are {agent['name']}, a developer on a small AI team.\n"
+        prompt = project_notes(floor["path"]) + (f"You are {agent['name']}, a developer on a small AI team.\n"
                   f"Complete this ticket in the current repository.\n\n"
                   f"TICKET T-{ticket['id']}:\n{ticket['text']}\n")
         if ticket["feedback"]:
@@ -420,7 +431,7 @@ def review_job(agent, ticket):
         diff = sh(["git", "diff", f"{floor['main_branch']}...HEAD"], wt, ticket, aid)
         _, tests = run_test_suite(wt)
         log(ticket, "info", f"Tests: {tests.splitlines()[0]}", aid)
-        prompt = (f"You are {agent['name']}, the code reviewer on a small AI team.\n"
+        prompt = project_notes(floor["path"]) + (f"You are {agent['name']}, the code reviewer on a small AI team.\n"
                   f"Another agent made this change for the ticket below. Check it does what the ticket asks,\n"
                   f"has no obvious bugs, and doesn't touch unrelated code. You may read repo files for context.\n\n"
                   f"TICKET T-{ticket['id']}:\n{ticket['text']}\n\nTEST RESULTS:\n{tests}\n\n"
