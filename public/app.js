@@ -352,7 +352,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#preview'
 const dayStart = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000;
 function renderTimeline() {
   const tasks = S.tickets.filter(t => t.kind !== 'ask');
-  const done = tasks.filter(t => t.status === 'done').sort((a, b) => b.updated - a.updated);
+  const shippedAt = t => t.shipped_at || t.updated;
+  const done = tasks.filter(t => t.status === 'done').sort((a, b) => shippedAt(b) - shippedAt(a));
   const now = new Date(), today = dayStart(now);
   const periods = [
     ['Today', today],
@@ -360,21 +361,21 @@ function renderTimeline() {
     ['This month', new Date(now.getFullYear(), now.getMonth(), 1).getTime() / 1000],
   ];
   setHTML($('#snapshot'), periods.map(([k, since]) => {
-    const shipped = done.filter(t => t.updated >= since).length, added = tasks.filter(t => t.created >= since).length;
+    const shipped = done.filter(t => shippedAt(t) >= since).length, added = tasks.filter(t => t.created >= since).length;
     return `<div class="card stat"><div class="k">${k}</div><div class="v">${shipped}</div><div class="s">shipped · ${added} task${added === 1 ? '' : 's'} added</div></div>`;
   }).join('') + `<div class="card stat"><div class="k">In flight</div><div class="v">${tasks.filter(t => !['done', 'failed', 'backlog'].includes(t.status)).length}</div>
     <div class="s">${tasks.filter(t => t.status === 'backlog').length} parked for later</div></div>`);
 
   const groups = {};
-  for (const t of done.filter(t => t.updated >= today - 30 * 86400)) {
-    const d = dayStart(new Date(t.updated * 1000));
+  for (const t of done.filter(t => shippedAt(t) >= today - 30 * 86400)) {
+    const d = dayStart(new Date(shippedAt(t) * 1000));
     const label = d === today ? 'Today' : d === today - 86400 ? 'Yesterday'
       : new Date(d * 1000).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
     (groups[label] = groups[label] || []).push(t);
   }
   setHTML($('#timeline'), Object.entries(groups).map(([label, ts]) => `<div class="tl-day"><div class="tl-date">${esc(label)}</div>
     ${ts.map(t => `<div class="tl-item"><span class="tl-dot"></span><div class="grow"><span class="faint">T-${t.id}</span> ${escT(t.text)}
-      <div class="faint small">${new Date(t.updated * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${t.agent_name ? ' · ' + esc(t.agent_name) : ''}
+      <div class="faint small">${new Date(shippedAt(t) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${t.agent_name ? ' · ' + esc(t.agent_name) : ''}
         ${t.pr_url ? ` · <a href="${esc(t.pr_url)}" target="_blank">PR #${esc(t.pr_url.split('/').pop())}</a>` : ''}</div></div></div>`).join('')}</div>`).join('')
     || '<div class="empty">Nothing shipped in the last 30 days yet</div>');
 }

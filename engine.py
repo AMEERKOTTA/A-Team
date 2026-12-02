@@ -726,7 +726,7 @@ def deploy(ticket_id):
                 out = sh(["powershell", "-NoProfile", "-Command", floor["deploy_cmd"]], floor["path"], t)
                 if out:
                     log(t, "info", out[-800:])
-        update_ticket(t["id"], status="done")
+        update_ticket(t["id"], status="done", shipped_at=time.time())
         log(t, "ok", f"T-{t['id']} shipped to {floor['main_branch']} ✔")
         if is_self_floor(floor):
             try:

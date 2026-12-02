@@ -139,6 +139,9 @@ def init():
             _conn.execute("ALTER TABLE tickets ADD COLUMN session_id TEXT")
         if "tests" not in tcols:       # last test run result: passed | failed | NULL (not run)
             _conn.execute("ALTER TABLE tickets ADD COLUMN tests TEXT")
+        if "shipped_at" not in tcols:  # when the ticket was deployed (status -> done)
+            _conn.execute("ALTER TABLE tickets ADD COLUMN shipped_at REAL")
+            _conn.execute("UPDATE tickets SET shipped_at=updated WHERE status='done'")
     old = kv_get("plan_limits")                 # older versions kept one global plan-limit record
     if old and not kv_get("plan_limits:main"):
         kv_set("plan_limits:main", old)
