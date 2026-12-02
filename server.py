@@ -155,7 +155,7 @@ def usage():
         GROUP BY COALESCE(r.claude_account,'main') ORDER BY tokens DESC""")
     status = store.q("SELECT status, COUNT(*) AS n FROM tickets GROUP BY status")
     return {"totals": totals, "days": days, "by_agent": by_agent, "by_floor": by_floor,
-            "by_model": by_model, "by_account": by_account, "status": status,
+            "by_model": by_model, "by_account": by_account, "status": status, "weeks": store.weekly_stats(),
             "accounts": claude_accounts()}
 
 
