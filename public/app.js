@@ -497,7 +497,7 @@ function renderAsk() {
       ${m.tasks.map((x, i) => `<label>${x.ticket ? '<input type="checkbox" checked disabled>' : `<input type="checkbox" data-pick="${m.id}:${i}" ${picked.has(i) ? 'checked' : ''}>`}
         <span>${inlineMd(x.text)}</span>${x.ticket ? `<span class="made">→ T-${x.ticket}</span>` : ''}</label>`).join('')}
       ${open ? `<button class="btn primary sm" data-make="${m.id}" ${picked.size ? '' : 'disabled'}>Create ${picked.size || ''} task${picked.size === 1 ? '' : 's'} for the developers</button>` : ''}</div>` : '';
-    return `<div class="msg agent">${avatar(m.agent_name || 'Agent')}<div style="min-width:0"><div class="who">${esc(m.agent_name || 'Agent')}</div>
+    return `<div class="msg agent">${avatar(m.agent_name || 'Agent')}<div style="min-width:0"><div class="who">${esc(m.agent_name || 'Agent')}<button class="copy-btn" title="Copy answer" data-copy="${m.id}">⧉ Copy</button></div>
       <div class="bubble md">${md(m.tasks.length ? m.text.replace(/^#+\s*Suggested tasks\s*$[\s\S]*?(?=^#+\s|(?![\s\S]))/im, '') : m.text)}${tasks}</div></div></div>`;
   }).join('');
   if (thinking) html += `<div class="msg agent">${avatar(agent?.name || 'Agent', '', 'on')}<div><div class="who">${esc(agent?.name || 'Waiting for a free agent')}</div>
@@ -512,6 +512,15 @@ function renderAsk() {
     const [mid, i] = c.dataset.pick.split(':').map(Number);
     const s = pickedTasks[mid] = pickedTasks[mid] || new Set();
     c.checked ? s.add(i) : s.delete(i); c.blur(); el._html = null; renderAsk();
+  });
+  $$('[data-copy]').forEach(b => b.onclick = async () => {
+    const text = msgs.find(m => m.id === +b.dataset.copy)?.text || '';
+    try { await navigator.clipboard.writeText(text); }
+    catch {  // clipboard API needs a secure context; fall back for plain http
+      const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta);
+      ta.select(); document.execCommand('copy'); ta.remove();
+    }
+    toast('Copied to clipboard');
   });
   $$('[data-make]').forEach(b => b.onclick = async () => {
     const mid = +b.dataset.make, idx = [...(pickedTasks[mid] || [])];
