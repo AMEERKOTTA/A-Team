@@ -34,6 +34,7 @@ WORKTREES = HERE / "worktrees"
 ATTACHMENTS = HERE / "attachments"   # files you attach to a ticket: attachments/<ticket id>/<name>
 ATTACH_MARK = "\n\nATTACHMENTS (read these files with the Read tool):\n"
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+MAX_EXTRACT_CHARS = 2 * 1024 * 1024   # text pulled out of an attachment is cut to about 2 MB
 HEARTBEAT_SECONDS = 3
 MAX_ATTEMPTS = 2
 MAX_TICKET_TOKENS = 1_500_000   # a ticket that has used more than this is stopped for good
@@ -672,6 +673,13 @@ def save_attachments(ticket_id, files):
         dest.write_bytes(raw)
         paths.append(dest.resolve())
     return ATTACH_MARK + "\n".join(f"- {p}" for p in paths)
+
+
+def clip_extract(text):
+    """Cut text extracted from an attachment to MAX_EXTRACT_CHARS (None stays None)."""
+    if text is None or len(text) <= MAX_EXTRACT_CHARS:
+        return text
+    return text[:MAX_EXTRACT_CHARS] + "\n…[truncated]"
 
 
 def attachment_note(text):
