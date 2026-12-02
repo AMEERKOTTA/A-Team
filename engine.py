@@ -32,7 +32,7 @@ MAX_ATTEMPTS = 2
 
 # What each role is allowed to do. Dev can edit files; Reviewer can only read.
 # "ask" = answering your questions: read the repo + look things up on the web, never edit.
-TOOLS = {"dev": "Read,Edit,Write,Glob,Grep", "reviewer": "Read,Glob,Grep",
+TOOLS = {"dev": "Read,Edit,Write,Glob,Grep,Bash","reviewer": "Read,Glob,Grep",
          "ask": "Read,Glob,Grep,WebSearch,WebFetch"}
 
 # Live, in-memory view of who is doing what (shown on the Team page)
@@ -305,6 +305,8 @@ def dev_job(agent, ticket):
                   f"TICKET T-{ticket['id']}:\n{ticket['text']}\n")
         if ticket["feedback"]:
             prompt += f"\nThe reviewer rejected your previous attempt. Fix this:\n{ticket['feedback']}\n"
+        prompt += ("\nBefore replying, run the project's tests (e.g. `python -m unittest discover -s tests` "
+                   "if there is a tests/ folder) and fix any failures.")
         prompt += "\nKeep changes small and focused. When done, reply with a 2-3 line summary of what you changed."
 
         summary = run_claude(ticket, agent, prompt, wt)
