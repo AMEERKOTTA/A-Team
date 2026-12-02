@@ -680,6 +680,22 @@ def attachment_note(text):
     return text[i:] if i >= 0 else ""
 
 
+TEXT_EXTRACTORS = {}   # ".ext" -> fn(path) returning the file's text; filled in per supported type
+
+
+def extract_text(path):
+    """The text of an attached file, or None for everything else (PDFs, images, etc.)
+    and for files that are missing or can't be read."""
+    path = Path(path)
+    fn = TEXT_EXTRACTORS.get(path.suffix.lower())
+    if fn is None or not path.is_file():
+        return None
+    try:
+        return fn(path)
+    except (OSError, ValueError):
+        return None
+
+
 # ----------------------------------------------------------------------------
 # Plan mode: split one big request into 3-7 dev tickets
 # ----------------------------------------------------------------------------
