@@ -403,7 +403,7 @@ function md(src) {
     if (/^```/.test(l)) {                                   // code block
       const code = []; i++;
       while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
-      i++; out += `<pre><code>${esc(code.join('\n'))}</code></pre>`; continue;
+      i++; out += `<div class="code-wrap"><button class="copy-btn" title="Copy code" data-copy>⧉ Copy</button><pre><code>${esc(code.join('\n'))}</code></pre></div>`; continue;
     }
     let m;
     if ((m = l.match(/^(#{1,6})\s+(.*)/))) { out += `<h${Math.min(m[1].length, 4)}>${inlineMd(m[2])}</h${Math.min(m[1].length, 4)}>`; i++; continue; }
@@ -497,7 +497,7 @@ function renderAsk() {
       ${m.tasks.map((x, i) => `<label>${x.ticket ? '<input type="checkbox" checked disabled>' : `<input type="checkbox" data-pick="${m.id}:${i}" ${picked.has(i) ? 'checked' : ''}>`}
         <span>${inlineMd(x.text)}</span>${x.ticket ? `<span class="made">→ T-${x.ticket}</span>` : ''}</label>`).join('')}
       ${open ? `<button class="btn primary sm" data-make="${m.id}" ${picked.size ? '' : 'disabled'}>Create ${picked.size || ''} task${picked.size === 1 ? '' : 's'} for the developers</button>` : ''}</div>` : '';
-    return `<div class="msg agent">${avatar(m.agent_name || 'Agent')}<div style="min-width:0"><div class="who">${esc(m.agent_name || 'Agent')}<button class="copy-btn" title="Copy answer" data-copy="${m.id}">⧉ Copy</button></div>
+    return `<div class="msg agent">${avatar(m.agent_name || 'Agent')}<div style="min-width:0"><div class="who">${esc(m.agent_name || 'Agent')}</div>
       <div class="bubble md">${md(m.tasks.length ? m.text.replace(/^#+\s*Suggested tasks\s*$[\s\S]*?(?=^#+\s|(?![\s\S]))/im, '') : m.text)}${tasks}</div></div></div>`;
   }).join('');
   if (thinking) html += `<div class="msg agent">${avatar(agent?.name || 'Agent', '', 'on')}<div><div class="who">${esc(agent?.name || 'Waiting for a free agent')}</div>
@@ -514,7 +514,7 @@ function renderAsk() {
     c.checked ? s.add(i) : s.delete(i); c.blur(); el._html = null; renderAsk();
   });
   $$('[data-copy]').forEach(b => b.onclick = async () => {
-    const text = msgs.find(m => m.id === +b.dataset.copy)?.text || '';
+    const text = b.nextElementSibling.textContent;  // the <pre> right after the button
     try { await navigator.clipboard.writeText(text); }
     catch {  // clipboard API needs a secure context; fall back for plain http
       const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta);
