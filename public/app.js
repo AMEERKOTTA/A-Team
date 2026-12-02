@@ -255,6 +255,7 @@ function renderBoard() {
   $('#composer').placeholder = !f ? 'Add a workspace first'
     : mode === 'ask' ? `Ask a question about ${f.name}. An agent answers, nothing gets changed`
     : mode === 'later' ? `An idea for ${f.name} to consider later. Agents won't start it yet`
+    : mode === 'plan' ? `A big request for ${f.name}. A dev splits it into 3-7 tickets`
     : `What should the team build on ${f.name}?`;
   $('#pop-floor').textContent = f?.name || '';
 
@@ -396,11 +397,11 @@ document.addEventListener('keydown', e => {
 async function send() {
   const box = $('#composer'), text = box.value.trim();
   if (!text || !floorId) return;
-  const r = await api('/api/tickets', { floor_id: floorId, text, kind: mode === 'ask' ? 'ask' : 'task', later: mode === 'later' });
+  const r = await api('/api/tickets', { floor_id: floorId, text, kind: ['ask', 'plan'].includes(mode) ? mode : 'task', later: mode === 'later' });
   box.value = '';
   togglePop(false);
   if (mode === 'ask') { toast('Question sent. An agent is reading the workspace.'); openThread(r.id); return; }
-  toast(mode === 'later' ? 'Saved for later' : 'Ticket created. The team is on it.');
+  toast(mode === 'later' ? 'Saved for later' : mode === 'plan' ? 'Plan requested. A dev will split it into tickets.' : 'Ticket created. The team is on it.');
   const target = mode === 'later' ? 'timeline' : 'board';
   if (view !== target) go(target); else refresh();
 }
@@ -460,10 +461,12 @@ function md(src) {
 let mode = 'task', thread = +localStorage.getItem('thread') || null;
 const pickedTasks = {};                       // message id -> Set of chosen task indexes
 
+// "Plan": one big request -> a dev splits it into 3-7 tickets
+$('#mode-seg [data-mode="ask"]').insertAdjacentHTML('beforebegin', '<button data-mode="plan" title="Split one big request into 3-7 tickets">🧭 Plan</button>');
 $$('#mode-seg button').forEach(b => b.onclick = () => {
   mode = b.dataset.mode;
   $$('#mode-seg button').forEach(x => x.classList.toggle('on', x === b));
-  $('#send').textContent = mode === 'ask' ? 'Ask the team →' : mode === 'later' ? 'Save for later →' : 'Send to team →';
+  $('#send').textContent = mode === 'ask' ? 'Ask the team →' : mode === 'later' ? 'Save for later →' : mode === 'plan' ? 'Plan it →' : 'Send to team →';
   renderBoard();
 });
 

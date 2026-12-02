@@ -513,6 +513,40 @@ def ask_job(agent, ticket):
 
 
 # ----------------------------------------------------------------------------
+# Plan mode: split one big request into 3-7 dev tickets
+# ----------------------------------------------------------------------------
+PLAN_INSTRUCTIONS = """You are {name}, the planner on a small AI team.
+The owner made one large request. Read the repo (never modify anything) and break it into
+3 to 7 small, independent dev tickets, in the order they should be built.
+
+End your reply with a section exactly titled "## Suggested tasks" containing 3-7 bullet points.
+Each bullet must be one self-contained task a developer could do without further context
+(start with a verb, mention the files).
+
+REQUEST:
+{request}"""
+
+
+def plan_job(agent, ticket):
+    floor = store.one("SELECT * FROM floors WHERE id=?", (ticket["floor_id"],))
+    aid = agent["id"]
+    try:
+        log(ticket, "info", f"{agent['name']} is planning T-{ticket['id']}", aid)
+        plan = run_claude(ticket, agent, PLAN_INSTRUCTIONS.format(name=agent["name"], request=ticket["text"]),
+                          floor["path"], role="ask")
+        log(ticket, "ai", f"{agent['name']} › {plan}", aid)
+        tasks = parse_tasks(plan)
+        if len(tasks) < 3:
+            raise StepError(f"The plan had {len(tasks)} task(s); expected 3-7")
+        ids = store.add_tasks(ticket["floor_id"], tasks)
+        update_ticket(ticket["id"], status="done")
+        log(ticket, "ok", f"Planned T-{ticket['id']} into " + ", ".join(f"T-{i}" for i in ids), aid)
+    except Exception as e:
+        log(ticket, "err", str(e), aid)
+        update_ticket(ticket["id"], status="failed")
+
+
+# ----------------------------------------------------------------------------
 # The human gate
 # ----------------------------------------------------------------------------
 def changes(ticket_id):
@@ -744,8 +778,10 @@ def heartbeat(is_logged_in):
                         busy[a["id"]] = {"ticket": t["id"], "since": time.time(), "activity": "Thinking…"}
                         threading.Thread(target=_work, args=(a, t, ask_job), daemon=True).start()
                         continue
-                    if a["role"] == "dev":
-                        t, job = store.claim(a["floor_id"], "todo", "in_progress", a["id"]), dev_job
+                    if a["role"] == "dev":   # plans first: they unlock several dev tickets
+                        t, job = store.claim(a["floor_id"], "todo", "in_progress", a["id"], kind="plan"), plan_job
+                        if not t:
+                            t, job = store.claim(a["floor_id"], "todo", "in_progress", a["id"]), dev_job
                     else:
                         t, job = store.claim(a["floor_id"], "review", "reviewing", a["id"]), review_job
                     if t:

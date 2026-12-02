@@ -133,7 +133,7 @@ def init():
             _conn.execute("INSERT INTO claude_accounts (id, label, config_dir, created) VALUES ('main', 'Main', NULL, ?)",
                           (time.time(),))
         tcols = [r[1] for r in _conn.execute("PRAGMA table_info(tickets)")]
-        if "kind" not in tcols:        # task = change code, ask = just answer
+        if "kind" not in tcols:        # task = change code, ask = just answer, plan = split into tasks
             _conn.execute("ALTER TABLE tickets ADD COLUMN kind TEXT NOT NULL DEFAULT 'task'")
         if "session_id" not in tcols:  # Claude session, so follow-up questions keep context
             _conn.execute("ALTER TABLE tickets ADD COLUMN session_id TEXT")
@@ -201,6 +201,13 @@ def claim(floor_id, from_status, to_status, agent_id, kind="task"):
         t = dict(row)
         t["status"], t["agent_id"] = to_status, agent_id
         return t
+
+
+def add_tasks(floor_id, texts):
+    """Queue one dev ticket per text (used by "plan" tickets). Returns the new ticket ids."""
+    now = time.time()
+    return [ex("INSERT INTO tickets (floor_id, text, kind, created, updated) VALUES (?,?,'task',?,?)",
+               (floor_id, text, now, now)) for text in texts]
 
 
 def add_daily_drop(floor_id, day, text):
