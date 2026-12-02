@@ -89,7 +89,7 @@ def open_console(args):
 # ----------------------------------------------------------------------------
 def state(floor_id):
     floors = store.q("""SELECT f.*,
-        (SELECT COUNT(*) FROM tickets t WHERE t.floor_id=f.id AND t.status NOT IN ('done','answered','backlog')) AS open_tickets
+        (SELECT COUNT(*) FROM tickets t WHERE t.floor_id=f.id AND t.status NOT IN ('done','answered','backlog','delivered')) AS open_tickets
         FROM floors f ORDER BY f.id""")
     agents = store.q("""SELECT a.*, f.name AS floor_name,
         (SELECT COUNT(DISTINCT r.ticket_id) FROM runs r WHERE r.agent_id=a.id AND r.ok=1) AS tickets_worked,
@@ -271,7 +271,9 @@ class Handler(BaseHTTPRequestHandler):
                 text = (d.get("text") or "").strip() or ("See the attached files." if d.get("attachments") else "")
                 if not text:
                     raise ValueError("Write a task first")
-                now, kind = time.time(), (d.get("kind") if d.get("kind") in ("ask", "plan") else "task")
+                now, kind = time.time(), (d.get("kind") if d.get("kind") in ("ask", "plan", "report") else "task")
+                if kind == "report" and not engine.report_cfg(store.one("SELECT * FROM floors WHERE id=?", (int(d["floor_id"]),))):
+                    raise ValueError("This workspace has no report settings yet. Add them in Settings.")
                 status = "backlog" if kind == "task" and d.get("later") else "todo"   # backlog = parked, agents ignore it
                 tid = store.ex("INSERT INTO tickets (floor_id, text, kind, status, created, updated) VALUES (?,?,?,?,?,?)",
                                (int(d["floor_id"]), text, kind, "saving", now, now))   # agents skip it until files are saved
@@ -298,7 +300,8 @@ class Handler(BaseHTTPRequestHandler):
                 store.update_ticket(t["id"], status="todo")
                 store.log(t, "me", f'You asked: "{text}"')
             case ["api", "messages", mid, "create_tasks"]:  # "Turn into tasks" on an answer
-                m = store.one("SELECT m.*, t.floor_id FROM messages m JOIN tickets t ON t.id=m.ticket_id WHERE m.id=?", (int(mid),))
+                m = store.one("SELECT m.*, t.floor_id, f.path AS floor_path FROM messages m JOIN tickets t ON t.id=m.ticket_id "
+                              "JOIN floors f ON f.id=t.floor_id WHERE m.id=?", (int(mid),))
                 if not m:
                     raise ValueError("Message not found")
                 tasks = [t if isinstance(t, dict) else {"text": t} for t in json.loads(m["tasks"] or "[]")]
@@ -306,21 +309,29 @@ class Handler(BaseHTTPRequestHandler):
                 for i in d.get("indexes", []):
                     if 0 <= i < len(tasks) and not tasks[i].get("ticket"):
                         now = time.time()
+                        kind = engine.task_kind(tasks[i]["text"], m["floor_path"])   # machine setup -> manual, not an agent
                         tid = store.ex("INSERT INTO tickets (floor_id, text, kind, created, updated) VALUES (?,?,?,?,?)",
-                                       (m["floor_id"], tasks[i]["text"], "task", now, now))
+                                       (m["floor_id"], tasks[i]["text"], kind, now, now))
                         tasks[i]["ticket"] = tid
                         made.append(tid)
-                        store.log({"id": tid, "floor_id": m["floor_id"]}, "me", f'Task from answer: "{tasks[i]["text"][:100]}"')
+                        store.log({"id": tid, "floor_id": m["floor_id"]}, "me",
+                                  ("Manual task (for you, not an agent): " if kind == "manual" else "Task from answer: ")
+                                  + f'"{tasks[i]["text"][:100]}"')
                 store.ex("UPDATE messages SET tasks=? WHERE id=?", (json.dumps(tasks), m["id"]))
                 return {"created": made}
             case ["api", "tickets", tid, "deploy"]:
                 threading.Thread(target=engine.deploy, args=(int(tid),), daemon=True).start()
             case ["api", "tickets", tid, "retry"]:
-                store.ex("UPDATE tickets SET status='todo', attempts=0 WHERE id=? AND status='failed'", (int(tid),))
+                store.ex("UPDATE tickets SET status='todo', attempts=0 WHERE id=? AND status IN ('failed','blocked')", (int(tid),))
             case ["api", "tickets", tid, "promote"]:        # backlog -> todo: the team picks it up
                 store.ex("UPDATE tickets SET status='todo', updated=? WHERE id=? AND status='backlog'", (time.time(), int(tid)))
+            case ["api", "tickets", tid, "mark_done"]:      # a manual task you did yourself
+                now = time.time()
+                store.ex("UPDATE tickets SET status='done', updated=?, shipped_at=? WHERE id=? AND kind='manual'", (now, now, int(tid)))
+            case ["api", "tickets", tid, "open"]:           # open a file a report delivered (or its folder)
+                engine.open_delivered(int(tid), int(d.get("index", 0)), bool(d.get("folder")))
             case ["api", "tickets", tid, "delete"]:
-                store.ex("DELETE FROM tickets WHERE id=? AND status IN ('backlog','todo','failed','done','answered')", (int(tid),))
+                store.ex("DELETE FROM tickets WHERE id=? AND status IN ('backlog','todo','failed','done','answered','delivered','blocked')", (int(tid),))
                 store.ex("DELETE FROM messages WHERE ticket_id=? AND ticket_id NOT IN (SELECT id FROM tickets)", (int(tid),))
             # --- agents ---
             case ["api", "agents"]:
@@ -358,6 +369,17 @@ class Handler(BaseHTTPRequestHandler):
                     store.ex("UPDATE floors SET gh_account=? WHERE id=?", (d["gh_account"] or None, int(fid)))
                 if "claude_account" in d:   # "" = follow the default account
                     store.ex("UPDATE floors SET claude_account=? WHERE id=?", (d["claude_account"] or None, int(fid)))
+                if "report_cfg" in d:       # JSON report settings; "" = no report tasks for this floor
+                    raw = (d["report_cfg"] or "").strip()
+                    if raw:
+                        try:
+                            cfg = json.loads(raw)
+                        except json.JSONDecodeError as e:
+                            raise ValueError(f"Report settings are not valid JSON: {e}")
+                        if not isinstance(cfg, dict) or not cfg.get("output_dir"):
+                            raise ValueError("Report settings need at least an output_dir")
+                        raw = json.dumps(cfg, indent=2)
+                    store.ex("UPDATE floors SET report_cfg=? WHERE id=?", (raw or None, int(fid)))
             case ["api", "floors", fid, "remove"]:
                 f = int(fid)
                 store.ex("DELETE FROM agents WHERE floor_id=?", (f,))
@@ -417,6 +439,7 @@ if __name__ == "__main__":
     engine.FLOORS_DIR.mkdir(exist_ok=True)
     engine.WORKTREES.mkdir(exist_ok=True)
     store.init()
+    engine.seed_report_settings()
     threading.Thread(target=engine.heartbeat,
                      args=(lambda acct: claude_status(acct).get("loggedIn", False),), daemon=True).start()
     print(f"A Team running on http://localhost:{PORT}")

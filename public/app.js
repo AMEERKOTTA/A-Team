@@ -224,35 +224,48 @@ const COLS = [
   { key: 'progress', title: 'In progress', color: 'var(--amber)', has: ['in_progress'] },
   { key: 'review', title: 'Review', color: 'var(--accent)', has: ['review', 'reviewing'] },
   { key: 'deploy', title: 'Awaiting deploy', color: 'var(--green)', has: ['awaiting_deploy', 'deploying'] },
-  { key: 'done', title: 'Done', color: 'var(--blue)', has: ['done', 'failed'] },
+  { key: 'done', title: 'Done', color: 'var(--blue)', has: ['done', 'failed', 'delivered', 'blocked'] },
 ];
+
+// files a report task delivered: click to open, or open the folder with the file selected
+function deliveredFiles(t) {
+  const files = JSON.parse(t.files || '[]');
+  return files.length ? `<div class="files">${files.map((p, i) => `<div class="file"><a href="#" class="mono" data-openfile="${t.id}:${i}" title="Open">${esc(p)}</a>
+    <button class="btn sm" data-openfolder="${t.id}:${i}">📂 Open folder</button></div>`).join('')}</div>` : '';
+}
 
 function ticketCard(t) {
   const agent = S.agents.find(a => a.id === t.agent_id);
   const working = agent?.busy?.ticket === t.id;
-  const label = {
-    todo: t.attempts ? '↩ back to dev with notes' : 'Waiting for a free developer',
-    in_progress: 'Writing code', review: 'Waiting for a reviewer', reviewing: 'Reviewing',
+  const manual = t.kind === 'manual', report = t.kind === 'report';
+  const label = manual ? (t.status === 'done' ? 'Done by you' : 'Manual · for you to do, not an agent') : {
+    todo: t.attempts ? '↩ back to dev with notes' : report ? 'Waiting for a free agent' : 'Waiting for a free developer',
+    in_progress: report ? 'Making the report' : 'Writing code', review: 'Waiting for a reviewer', reviewing: 'Reviewing',
     awaiting_deploy: 'Approved · waiting for you', deploying: 'Deploying…', done: 'Shipped', failed: 'Failed · see activity log',
+    delivered: 'Delivered', blocked: 'Blocked',
   }[t.status];
   const link = t.pr_url ? `<a href="${esc(t.pr_url)}" target="_blank">PR #${esc(t.pr_url.split('/').pop())}</a>`
     : t.branch ? `<span class="mono faint">${esc(t.branch)}</span>` : '';
   const tests = ['review', 'reviewing', 'awaiting_deploy', 'deploying'].includes(t.status) && t.tests
     ? `<span class="pill tests ${t.tests === 'passed' ? 'ok' : 'bad'}">${t.tests === 'passed' ? '✓ tests passed' : '✗ tests failed'}</span>` : '';
-  return `<div class="tcard ${t.status === 'failed' ? 'failed' : ''} ${working ? 'working' : ''}">
-    <div class="tid">T-${t.id} ${t.attempts > 1 ? `<span class="pill warn">attempt ${t.attempts}</span>` : ''}${tests}
-      ${['todo', 'failed', 'done'].includes(t.status) ? `<button class="icon-btn x" title="Remove" data-del="${t.id}">×</button>` : ''}</div>
+  const kindPill = manual ? '<span class="pill">✋ manual</span>' : report ? '<span class="pill">📊 report</span>' : '';
+  const statusPill = t.status === 'delivered' ? '<span class="pill tests ok">✓ Delivered</span>' : t.status === 'blocked' ? '<span class="pill tests bad">⛔ Blocked</span>' : '';
+  return `<div class="tcard ${['failed', 'blocked'].includes(t.status) ? 'failed' : ''} ${working ? 'working' : ''}">
+    <div class="tid">T-${t.id} ${kindPill}${statusPill}${t.attempts > 1 ? `<span class="pill warn">attempt ${t.attempts}</span>` : ''}${tests}
+      ${['todo', 'failed', 'done', 'delivered', 'blocked'].includes(t.status) ? `<button class="icon-btn x" title="Remove" data-del="${t.id}">×</button>` : ''}</div>
     <div class="text">${escT(t.text)}</div>
     <div class="meta">
-      ${t.agent_name && t.status !== 'todo' ? `<span class="who">${avatar(t.agent_name, 'sm')}${esc(t.agent_name)}</span>` : `<span>${label}</span>`}
+      ${t.agent_name && t.status !== 'todo' && !manual ? `<span class="who">${avatar(t.agent_name, 'sm')}${esc(t.agent_name)}</span>` : `<span>${label}</span>`}
       ${t.tokens ? `<span class="usage" title="${fmt$(t.cost)} API-equivalent">${fmtN(t.tokens)} tok</span>` : ''}
     </div>
-    ${t.agent_name && t.status !== 'todo' ? `<div class="faint small" style="margin-top:4px">${label}</div>` : ''}
+    ${t.agent_name && t.status !== 'todo' && !manual ? `<div class="faint small" style="margin-top:4px">${label}</div>` : ''}
     ${working ? `<div class="doing">● ${esc(agent.busy.activity)}</div>` : ''}
-    ${t.feedback && ['todo', 'failed'].includes(t.status) ? `<div class="fb">${esc(t.feedback)}</div>` : ''}
+    ${t.feedback && ['todo', 'failed', 'blocked'].includes(t.status) ? `<div class="fb ${t.status === 'blocked' ? 'blocked' : ''}">${esc(t.feedback)}</div>` : ''}
+    ${t.status === 'delivered' ? deliveredFiles(t) + (t.result ? `<div class="result small">${esc(t.result)}</div>` : '') : ''}
     ${link ? `<div style="margin-top:6px;font-size:12px">${link}</div>` : ''}
     ${t.status === 'awaiting_deploy' ? `<div class="act"><button class="btn sm" data-preview="${t.id}">👁 Preview</button><button class="btn green sm" data-deploy="${t.id}">🚀 Deploy</button></div>` : ''}
-    ${t.status === 'failed' ? `<div class="act"><button class="btn sm" data-retry="${t.id}">↻ Retry</button></div>` : ''}
+    ${['failed', 'blocked'].includes(t.status) ? `<div class="act"><button class="btn sm" data-retry="${t.id}">↻ Retry</button></div>` : ''}
+    ${manual && t.status === 'todo' ? `<div class="act"><button class="btn green sm" data-markdone="${t.id}">✓ Mark done</button></div>` : ''}
   </div>`;
 }
 
@@ -378,13 +391,15 @@ function renderBoard() {
     : mode === 'ask' ? `Ask a question about ${f.name}. An agent answers, nothing gets changed`
     : mode === 'later' ? `An idea for ${f.name} to consider later. Agents won't start it yet`
     : mode === 'plan' ? `A big request for ${f.name}. A dev splits it into 3-7 tickets`
+    : mode === 'report' ? (f.report_cfg ? `A report from ${f.name}'s data, e.g. November GMV by channel. Saved to ${JSON.parse(f.report_cfg).output_dir}`
+      : `${f.name} has no report settings yet. Add them in Settings`)
     : `What should the team build on ${f.name}?`;
   $('#pop-floor').textContent = f?.name || '';
 
   // finished tickets only stay on the board for the day they finished (history lives in Timeline)
   const today = dayStart();
   const groups = COLS.map(c => ({ ...c, ts: S.tickets.filter(t => t.kind !== 'ask' && c.has.includes(t.status)
-    && !(['done', 'failed'].includes(t.status) && t.updated < today)) }));
+    && !(['done', 'failed', 'delivered'].includes(t.status) && t.updated < today)) }));
   const total = groups.reduce((n, g) => n + g.ts.length, 0);
   $('#board-total').textContent = `${total} ticket${total === 1 ? '' : 's'} on the board today`;
   $$('#board-layout [data-board]').forEach(b => b.classList.toggle('on', b.dataset.board === boardLayout));
@@ -398,6 +413,10 @@ function renderBoard() {
   $$('[data-deploy]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = 'Deploying…'; await api(`/api/tickets/${b.dataset.deploy}/deploy`, {}); });
   $$('[data-preview]').forEach(b => b.onclick = () => openPreview(+b.dataset.preview));
   $$('[data-retry]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.retry}/retry`, {}).then(refresh));
+  $$('[data-markdone]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.markdone}/mark_done`, {}).then(refresh));
+  const openFile = (ref, folder) => { const [id, index] = ref.split(':').map(Number); api(`/api/tickets/${id}/open`, { index, folder }); };
+  $$('[data-openfile]').forEach(a => a.onclick = e => { e.preventDefault(); openFile(a.dataset.openfile, false); });
+  $$('[data-openfolder]').forEach(b => b.onclick = () => openFile(b.dataset.openfolder, true));
   $$('[data-del]').forEach(b => b.onclick = () => confirm('Remove this ticket from the board?') && api(`/api/tickets/${b.dataset.del}/delete`, {}).then(refresh));
 
   // live log (append only new lines)
@@ -529,11 +548,12 @@ async function send() {
   const box = $('#composer'), text = box.value.trim();
   if ((!text && !$('#composer-files').files.length) || !floorId) return;
   const attachments = await readFiles($('#composer-files'));
-  const r = await api('/api/tickets', { floor_id: floorId, text, attachments, kind: ['ask', 'plan'].includes(mode) ? mode : 'task', later: mode === 'later' });
+  const r = await api('/api/tickets', { floor_id: floorId, text, attachments, kind: ['ask', 'plan', 'report'].includes(mode) ? mode : 'task', later: mode === 'later' });
   box.value = ''; clearPicker($('#composer-files'));
   togglePop(false);
   if (mode === 'ask') { toast('Question sent. An agent is reading the workspace.'); openThread(r.id); return; }
-  toast(mode === 'later' ? 'Saved for later' : mode === 'plan' ? 'Plan requested. A dev will split it into tickets.' : 'Ticket created. The team is on it.');
+  toast(mode === 'later' ? 'Saved for later' : mode === 'plan' ? 'Plan requested. A dev will split it into tickets.'
+    : mode === 'report' ? 'Report requested. The file will be saved to the report folder.' : 'Ticket created. The team is on it.');
   const target = mode === 'later' ? 'timeline' : 'board';
   if (view !== target) go(target); else refresh();
 }
@@ -598,11 +618,12 @@ let mode = 'task', thread = +localStorage.getItem('thread') || null;
 const pickedTasks = {};                       // message id -> Set of chosen task indexes
 
 // "Plan": one big request -> a dev splits it into 3-7 tickets
-$('#mode-seg [data-mode="ask"]').insertAdjacentHTML('beforebegin', '<button data-mode="plan" title="Split one big request into 3-7 tickets">🧭 Plan</button>');
+$('#mode-seg [data-mode="ask"]').insertAdjacentHTML('beforebegin', '<button data-mode="plan" title="Split one big request into 3-7 tickets">🧭 Plan</button>'
+  + '<button data-mode="report" title="Read the project\'s data and save a file (e.g. .xlsx) to the report folder. No branch, no PR">📊 Report</button>');
 $$('#mode-seg button').forEach(b => b.onclick = () => {
   mode = b.dataset.mode;
   $$('#mode-seg button').forEach(x => x.classList.toggle('on', x === b));
-  $('#send').textContent = mode === 'ask' ? 'Ask the team →' : mode === 'later' ? 'Save for later →' : mode === 'plan' ? 'Plan it →' : 'Send to team →';
+  $('#send').textContent = mode === 'ask' ? 'Ask the team →' : mode === 'later' ? 'Save for later →' : mode === 'plan' ? 'Plan it →' : mode === 'report' ? 'Make the report →' : 'Send to team →';
   renderBoard();
 });
 
@@ -892,6 +913,10 @@ function renderSettings() {
       <div class="mono faint" style="margin-top:4px">${esc(f.path)}</div>
       <div class="deploy"><input class="input" id="dc-${f.id}" placeholder="Optional deploy command after merge, e.g. npm run deploy" value="${esc(f.deploy_cmd || '')}">
         <button class="btn sm" data-savedc="${f.id}">Save</button></div>
+      <details class="report-cfg" style="margin-top:8px"><summary class="small">📊 Report settings ${f.report_cfg ? '<span class="pill ok">on</span>' : '<span class="pill">off</span>'}</summary>
+        <div class="faint small" style="margin:6px 0">JSON: output_dir, work_dir, extra_dirs, allowed_tools, preflight {tcp, message}, context_prompt. Kept in A Team, not in the repo. Empty = no report tasks.</div>
+        <textarea class="input mono" id="rc-${f.id}" rows="10" spellcheck="false">${esc(f.report_cfg || '')}</textarea>
+        <button class="btn sm" data-saverc="${f.id}" style="margin-top:6px">Save report settings</button></details>
     </div>
     <div><button class="btn sm danger" data-rmfloor="${f.id}">Remove</button></div></div>`).join('') || '<div class="empty">No workspaces</div>');
   $$('[data-flclaude]').forEach(s => s.onchange = () => api(`/api/floors/${s.dataset.flclaude}/settings`, { claude_account: s.value })
@@ -899,6 +924,7 @@ function renderSettings() {
   $$('[data-flacct]').forEach(s => s.onchange = () => api(`/api/floors/${s.dataset.flacct}/settings`, { gh_account: s.value })
     .then(() => { s.blur(); toast('Workspace will now use @' + s.value); refresh(); }));
   $$('[data-savedc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.savedc}/settings`, { deploy_cmd: $('#dc-' + b.dataset.savedc).value }).then(() => toast('Saved')));
+  $$('[data-saverc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.saverc}/settings`, { report_cfg: $('#rc-' + b.dataset.saverc).value }).then(() => { toast('Report settings saved'); refresh(); }));
   $$('[data-rmfloor]').forEach(b => b.onclick = () => confirm('Remove this workspace, its agents and tickets from A Team? (The repo folder on disk is kept.)') && api(`/api/floors/${b.dataset.rmfloor}/remove`, {}).then(refresh));
 }
 
