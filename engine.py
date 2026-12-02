@@ -594,6 +594,11 @@ def self_update(floor=None, t=None):
         store.kv_set("app_version", new)          # open dashboards see this and reload
         log(t, "ok", f"A Team updated itself to {new[:7]} ({len(changed)} files)")
         if any(f.endswith(".py") for f in changed):
+            failure = _test_pulled_code()
+            if failure:
+                log(t, "err", f"Tests failed on {new[:7]}, so A Team was NOT restarted "
+                              f"(still running the old code): {failure}")
+                return f"Updated to {new[:7]}, but tests failed. Not restarting."
             log(t, "info", "Server code changed. Restarting A Team in 3 seconds…")
             threading.Timer(3, restart_self).start()
             return f"Updated to {new[:7]}. Restarting…"
@@ -602,6 +607,18 @@ def self_update(floor=None, t=None):
         log(t, "err", f"Couldn't update the running A Team: {e}. "
                       f"Run `git pull` in the a-team folder and restart.")
         raise StepError(f"Update failed: {e}")
+
+
+def _test_pulled_code():
+    """Check the code on disk before restarting into it. Returns None if OK, else what went wrong."""
+    import sys
+    checks = [[sys.executable, "-m", "compileall", "-q", "."],
+              [sys.executable, "-m", "unittest", "discover", "-q"]]
+    for args in checks:
+        p = subprocess.run(args, cwd=HERE, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if p.returncode not in (0, 5):     # 5 = unittest found no tests to run
+            return f"`{' '.join(args[1:])}` failed: {(p.stderr or p.stdout).strip()[-600:]}"
+    return None
 
 
 def restart_self():
