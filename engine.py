@@ -9,6 +9,7 @@ engine.py - where the work happens.
   GitHub helpers   connect repos as new floors
 """
 
+import base64
 import hashlib
 import json
 import os
@@ -27,6 +28,9 @@ from store import log, update_ticket
 HERE = Path(__file__).parent
 FLOORS_DIR = HERE / "floors"
 WORKTREES = HERE / "worktrees"
+ATTACHMENTS = HERE / "attachments"   # files you attach to a ticket: attachments/<ticket id>/<name>
+ATTACH_MARK = "\n\nATTACHMENTS (read these files with the Read tool):\n"
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 HEARTBEAT_SECONDS = 3
 MAX_ATTEMPTS = 2
 CLAUDE_TIMEOUT = 20 * 60   # seconds a single Claude run may take before we stop it
@@ -175,6 +179,8 @@ def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None, ti
         args += ["--model", agent["model"]]
     if resume:
         args += ["--resume", resume]
+    if ATTACHMENTS.is_dir():   # let the agent read attached files outside its repo
+        args += ["--add-dir", str(ATTACHMENTS)]
     acct = floor_claude(ticket["floor_id"])
     log(ticket, "cmd", f"$ claude -p <prompt> --model {agent.get('model') or 'default'} "
                        f"--allowedTools {tools}" + (" --resume <session>" if resume else "")
@@ -409,7 +415,7 @@ def dev_job(agent, ticket):
             if not pr_url:
                 pr_url = sh(["gh", "pr", "create", "--base", floor["main_branch"], "--head", ticket["branch"],
                              "--title", f"T-{ticket['id']}: {ticket['text'][:70]}",
-                             "--body", f"{ticket['text']}\n\n{summary}\n\n_Made by {agent['name']} (A Team)_"],
+                             "--body", f"{ticket['text'].split(ATTACH_MARK)[0]}\n\n{summary}\n\n_Made by {agent['name']} (A Team)_"],
                             wt, ticket, aid, account=floor["gh_account"]).splitlines()[-1]
                 log(ticket, "ok", f"PR opened: {pr_url}", aid)
         update_ticket(ticket["id"], status="review", pr_url=pr_url)
@@ -513,6 +519,41 @@ def ask_job(agent, ticket):
 
 
 # ----------------------------------------------------------------------------
+# Attachments: any file (image, PDF, doc, zip…) sent with a task / plan / R&D / later
+# ----------------------------------------------------------------------------
+def save_attachments(ticket_id, files):
+    """files: [{"name": "spec.pdf", "data": "<base64 or data: URL>"}].
+    Saves them under attachments/<ticket_id>/ and returns the text to append to the prompt ('' if none)."""
+    if not files:
+        return ""
+    folder = ATTACHMENTS / str(int(ticket_id))
+    folder.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for f in files:
+        name = re.sub(r"[^\w.\- ]", "_", Path(str(f.get("name") or "file")).name).strip(" .") or "file"
+        data = str(f.get("data") or "")
+        try:
+            raw = base64.b64decode(data.split(",", 1)[1] if data.startswith("data:") else data, validate=True)
+        except (ValueError, IndexError):
+            raise StepError(f"Couldn't read the attachment {name}")
+        if len(raw) > MAX_ATTACHMENT_BYTES:
+            raise StepError(f"{name} is too big (max {MAX_ATTACHMENT_BYTES // 1024 // 1024} MB)")
+        dest, n = folder / name, 1
+        while dest.exists():                       # same name twice: spec.pdf, spec-2.pdf
+            n += 1
+            dest = folder / f"{Path(name).stem}-{n}{Path(name).suffix}"
+        dest.write_bytes(raw)
+        paths.append(dest.resolve())
+    return ATTACH_MARK + "\n".join(f"- {p}" for p in paths)
+
+
+def attachment_note(text):
+    """The attachments section of a ticket's text ('' if it has none)."""
+    i = (text or "").find(ATTACH_MARK)
+    return text[i:] if i >= 0 else ""
+
+
+# ----------------------------------------------------------------------------
 # Plan mode: split one big request into 3-7 dev tickets
 # ----------------------------------------------------------------------------
 PLAN_INSTRUCTIONS = """You are {name}, the planner on a small AI team.
@@ -538,7 +579,8 @@ def plan_job(agent, ticket):
         tasks = parse_tasks(plan)
         if len(tasks) < 3:
             raise StepError(f"The plan had {len(tasks)} task(s); expected 3-7")
-        ids = store.add_tasks(ticket["floor_id"], tasks)
+        note = attachment_note(ticket["text"])   # each planned task still sees the request's files
+        ids = store.add_tasks(ticket["floor_id"], [t + note for t in tasks])
         update_ticket(ticket["id"], status="done")
         log(ticket, "ok", f"Planned T-{ticket['id']} into " + ", ".join(f"T-{i}" for i in ids), aid)
     except Exception as e:

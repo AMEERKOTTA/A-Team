@@ -37,6 +37,21 @@ function toast(msg, err) {
   $('#toasts').appendChild(t); setTimeout(() => t.remove(), 4000);
 }
 
+// ticket text without the attachment paths the agents get, plus "📎 file names"
+const ATTACH_MARK = '\n\nATTACHMENTS (read these files with the Read tool):\n';
+function escT(s) {
+  const [text, files] = String(s || '').split(ATTACH_MARK);
+  return esc(text) + (files ? ` <span class="faint">📎 ${esc(files.split('\n').map(l => l.split(/[\\/]/).pop()).join(', '))}</span>` : '');
+}
+// files picked in an <input type=file> -> [{name, data: base64 data URL}]
+const readFiles = input => Promise.all([...input.files].map(f => new Promise((ok, bad) => {
+  const r = new FileReader(); r.onload = () => ok({ name: f.name, data: r.result }); r.onerror = bad; r.readAsDataURL(f);
+})));
+function attachPicker(input, label) {
+  input.onchange = () => { label.textContent = input.files.length ? `📎 ${input.files.length}` : '📎'; label.title = [...input.files].map(f => f.name).join('\n') || 'Attach files'; };
+}
+function clearPicker(input) { input.value = ''; input.onchange(); }
+
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) });
   const j = await r.json();
@@ -210,7 +225,7 @@ function ticketCard(t) {
   return `<div class="tcard ${t.status === 'failed' ? 'failed' : ''} ${working ? 'working' : ''}">
     <div class="tid">T-${t.id} ${t.attempts > 1 ? `<span class="pill warn">attempt ${t.attempts}</span>` : ''}${tests}
       ${['todo', 'failed', 'done'].includes(t.status) ? `<button class="icon-btn x" title="Remove" data-del="${t.id}">×</button>` : ''}</div>
-    <div class="text">${esc(t.text)}</div>
+    <div class="text">${escT(t.text)}</div>
     <div class="meta">
       ${t.agent_name && t.status !== 'todo' ? `<span class="who">${avatar(t.agent_name, 'sm')}${esc(t.agent_name)}</span>` : `<span>${label}</span>`}
       ${t.tokens ? `<span class="usage" title="${fmt$(t.cost)} API-equivalent">${fmtN(t.tokens)} tok</span>` : ''}
@@ -358,7 +373,7 @@ function renderTimeline() {
     (groups[label] = groups[label] || []).push(t);
   }
   setHTML($('#timeline'), Object.entries(groups).map(([label, ts]) => `<div class="tl-day"><div class="tl-date">${esc(label)}</div>
-    ${ts.map(t => `<div class="tl-item"><span class="tl-dot"></span><div class="grow"><span class="faint">T-${t.id}</span> ${esc(t.text)}
+    ${ts.map(t => `<div class="tl-item"><span class="tl-dot"></span><div class="grow"><span class="faint">T-${t.id}</span> ${escT(t.text)}
       <div class="faint small">${new Date(t.updated * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${t.agent_name ? ' · ' + esc(t.agent_name) : ''}
         ${t.pr_url ? ` · <a href="${esc(t.pr_url)}" target="_blank">PR #${esc(t.pr_url.split('/').pop())}</a>` : ''}</div></div></div>`).join('')}</div>`).join('')
     || '<div class="empty">Nothing shipped in the last 30 days yet</div>');
@@ -366,7 +381,7 @@ function renderTimeline() {
 
 function renderLater() {
   const later = S.tickets.filter(t => t.status === 'backlog');
-  setHTML($('#later-list'), later.map(t => `<div class="later-item"><div class="grow"><span class="faint">T-${t.id}</span> ${esc(t.text)}</div>
+  setHTML($('#later-list'), later.map(t => `<div class="later-item"><div class="grow"><span class="faint">T-${t.id}</span> ${escT(t.text)}</div>
     <button class="btn sm" data-promote="${t.id}" title="Move to Todo so a developer picks it up">→ Todo</button>
     <button class="icon-btn x" title="Remove" data-del="${t.id}">×</button></div>`).join('') || '<div class="empty">No ideas parked yet</div>');
   $$('[data-promote]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.promote}/promote`, {}).then(() => { toast('Moved to Todo'); refresh(); }));
@@ -397,8 +412,9 @@ document.addEventListener('keydown', e => {
 async function send() {
   const box = $('#composer'), text = box.value.trim();
   if (!text || !floorId) return;
-  const r = await api('/api/tickets', { floor_id: floorId, text, kind: ['ask', 'plan'].includes(mode) ? mode : 'task', later: mode === 'later' });
-  box.value = '';
+  const attachments = await readFiles($('#composer-files'));
+  const r = await api('/api/tickets', { floor_id: floorId, text, attachments, kind: ['ask', 'plan'].includes(mode) ? mode : 'task', later: mode === 'later' });
+  box.value = ''; clearPicker($('#composer-files'));
   togglePop(false);
   if (mode === 'ask') { toast('Question sent. An agent is reading the workspace.'); openThread(r.id); return; }
   toast(mode === 'later' ? 'Saved for later' : mode === 'plan' ? 'Plan requested. A dev will split it into tickets.' : 'Ticket created. The team is on it.');
@@ -406,6 +422,8 @@ async function send() {
   if (view !== target) go(target); else refresh();
 }
 $('#send').onclick = send;
+attachPicker($('#composer-files'), $('#composer-attach'));
+attachPicker($('#ask-files'), $('#ask-attach'));
 $('#composer').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); });
 
 // ---------- Markdown (small, safe: everything is escaped first) ----------
@@ -479,7 +497,7 @@ function renderAsk() {
     const n = S.messages.filter(m => m.ticket_id === t.id && m.who === 'you').length;
     const thinking = t.status !== 'answered';
     return `<div class="thread ${t.id === thread ? 'active' : ''}" data-thread="${t.id}">
-      <div class="q">${esc(t.text)}</div>
+      <div class="q">${escT(t.text)}</div>
       <div class="m">${thinking ? '<span class="pill warn">thinking…</span>' : '<span class="pill ok">answered</span>'}
         ${n > 1 ? `<span>${n} questions</span>` : ''}<span style="margin-left:auto">${new Date(t.updated * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' })}</span></div></div>`;
   }).join('') || '<div class="empty" style="margin:8px">No questions yet</div>');
@@ -505,7 +523,7 @@ function renderAsk() {
 
   const agent = S.agents.find(a => a.id === t.agent_id);
   const thinking = t.status !== 'answered';
-  setHTML($('#convo-head'), `<span class="t">${esc(t.text)}</span>
+  setHTML($('#convo-head'), `<span class="t">${escT(t.text)}</span>
     ${thinking ? '<span class="pill warn">thinking…</span>' : '<span class="pill ok">answered</span>'}
     <button class="icon-btn" title="Delete conversation" data-delthread="${t.id}">🗑</button>`);
   const del = $('[data-delthread]');
@@ -513,7 +531,7 @@ function renderAsk() {
 
   const msgs = S.messages.filter(m => m.ticket_id === t.id);
   let html = msgs.map(m => {
-    if (m.who === 'you') return `<div class="msg you">${avatar('You')}<div class="bubble">${esc(m.text)}</div></div>`;
+    if (m.who === 'you') return `<div class="msg you">${avatar('You')}<div class="bubble">${escT(m.text)}</div></div>`;
     const picked = pickedTasks[m.id] || new Set();
     const open = m.tasks.filter(x => !x.ticket).length;
     const tasks = m.tasks.length ? `<div class="tasks-box"><div class="hd">✨ Suggested tasks: tick the ones you want</div>
@@ -552,9 +570,10 @@ function renderAsk() {
 async function askSend() {
   const box = $('#ask-box'), text = box.value.trim();
   if (!text || !floorId) return;
-  if (thread) await api(`/api/tickets/${thread}/reply`, { text });
-  else { const r = await api('/api/tickets', { floor_id: floorId, text, kind: 'ask' }); thread = r.id; localStorage.setItem('thread', r.id); }
-  box.value = ''; box.style.height = '';
+  const attachments = await readFiles($('#ask-files'));
+  if (thread) await api(`/api/tickets/${thread}/reply`, { text, attachments });
+  else { const r = await api('/api/tickets', { floor_id: floorId, text, attachments, kind: 'ask' }); thread = r.id; localStorage.setItem('thread', r.id); }
+  box.value = ''; box.style.height = ''; clearPicker($('#ask-files'));
   refresh();
 }
 $('#ask-send').onclick = askSend;

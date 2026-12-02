@@ -107,6 +107,7 @@
           <div class="msgs" id="msgs"></div>
           <div class="reply">
             <textarea class="input" id="ask-box" rows="1" placeholder="Ask anything about this workspace…"></textarea>
+            <label class="btn attach" id="ask-attach" title="Attach files">📎<input type="file" id="ask-files" multiple hidden></label>
             <button class="btn primary" id="ask-send">Ask →</button>
           </div>
         </div>
@@ -223,7 +224,9 @@
   <div class="seg mode-seg" id="mode-seg" title="Task: agents change code and open a PR. R&amp;D: an agent just answers. Later: park it in the backlog.">
     <button data-mode="task" class="on">🛠 Task</button><button data-mode="ask">💬 R&amp;D</button><button data-mode="later">🗂 Later</button></div>
   <textarea class="input" id="composer" rows="4" placeholder="What should the team build?"></textarea>
-  <div class="pop-foot"><span class="hint">Ctrl + Enter</span><button class="btn primary" id="send">Send to team →</button></div>
+  <div class="pop-foot"><span class="hint">Ctrl + Enter</span>
+    <span><label class="btn attach" id="composer-attach" title="Attach files">📎<input type="file" id="composer-files" multiple hidden></label>
+    <button class="btn primary" id="send">Send to team →</button></span></div>
 </div>
 <!-- preview: review what a ticket will ship, then deploy from here -->
 <div class="pv-back" id="preview" hidden>
