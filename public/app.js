@@ -15,6 +15,7 @@ let lastLogId = 0, logFloor = null, clockSkew = 0;
 const fmtN = n => { n = +n || 0; return n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + 'k' : String(Math.round(n)); };
 const fmt$ = n => '$' + (+n || 0).toFixed(+n >= 100 ? 0 : 2);
 const fmtDur = ms => { const s = Math.round(ms / 1000); return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + String(s % 60).padStart(2, '0') + 's'; };
+const fmtAgo = ts => { const s = Math.max(0, Date.now() / 1000 - clockSkew - ts); return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + 'm ago' : s < 86400 ? Math.floor(s / 3600) + 'h ago' : Math.floor(s / 86400) + 'd ago'; };
 const fmtTime = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const COLORS = ['#7c6cf6', '#4f8cff', '#22c55e', '#f5a524', '#ef4c8a', '#14b8a6', '#f97316', '#a855f7'];
 const colorFor = s => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; };
@@ -136,15 +137,19 @@ function planMeters(plan, big, acct) {
   const w = plan?.unifiedWindows; if (!w) return '';
   const who = acct ? esc(acct.label) + (acct.plan ? ' · ' + esc(acct.plan) : '') : '';
   const label = { five_hour: '5-hour', seven_day: '7-day', seven_day_opus: '7-day Opus', seven_day_sonnet: '7-day Sonnet' };
+  const seen = plan.seen ? 'updated ' + fmtAgo(plan.seen) : '';
   return Object.entries(w).map(([k, v]) => {
-    const pct = Math.round((v.utilization || 0) * 100);
+    const stale = v.resetsAt && v.resetsAt * 1000 <= Date.now();
+    const pct = stale ? 0 : Math.round((v.utilization || 0) * 100);
     const reset = v.resetsAt ? new Date(v.resetsAt * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+    const hot = !stale && pct > 80 ? 'hot' : '';
+    const when = `${stale ? 'Reset' : 'Resets'} ${reset}${seen ? ' · ' + seen : ''}`;
     return big
-      ? `<div class="plan-meter"><div class="row"><b>${label[k] || k} window</b><span>${pct}% used</span></div>
-           <div class="bar ${pct > 80 ? 'hot' : ''}"><i style="width:${pct}%"></i></div>
-           <div class="faint small" style="margin-top:5px">Resets ${reset}</div></div>`
-      : `<div class="meter" title="${who ? who + ' · ' : ''}${label[k] || k} window · Resets ${reset}"><div class="row"><span>${label[k] || k} window${who ? ' · ' + who : ''}</span><span>${pct}%</span></div>
-           <div class="bar ${pct > 80 ? 'hot' : ''}"><i style="width:${pct}%"></i></div></div>`;
+      ? `<div class="plan-meter ${stale ? 'stale' : ''}"><div class="row"><b>${label[k] || k} window</b><span>${stale ? 'reset, no new data' : pct + '% used'}</span></div>
+           <div class="bar ${hot}"><i style="width:${pct}%"></i></div>
+           <div class="faint small" style="margin-top:5px">${when}</div></div>`
+      : `<div class="meter ${stale ? 'stale' : ''}" title="${who ? who + ' · ' : ''}${label[k] || k} window · ${when}"><div class="row"><span>${label[k] || k} window${who ? ' · ' + who : ''}</span><span>${stale ? 'reset, no new data' : pct + '%'}</span></div>
+           <div class="bar ${hot}"><i style="width:${pct}%"></i></div></div>`;
   }).join('');
 }
 
@@ -203,6 +208,23 @@ function ticketCard(t) {
   </div>`;
 }
 
+// ---------- daily drop: one AI update a day, "Try it" asks R&D about it ----------
+let daily = null, dailyDay = '';
+function renderDaily(f) {
+  const today = new Date().toDateString();
+  if (dailyDay !== today) { dailyDay = today; api('/api/daily').then(d => { daily = d; renderDaily(f); }).catch(() => {}); }
+  const el = $('#daily');
+  el.hidden = !daily;
+  if (!daily) return;
+  setHTML(el, `<div class="grow"><div class="eyebrow">Daily Drop · ${esc(daily.date)}</div>
+    <b>${esc(daily.title)}</b> <span class="muted small">${esc(daily.summary)}</span></div>
+    <button class="btn sm primary" id="daily-try" ${f ? '' : 'disabled'}>Try it →</button>`);
+  $('#daily-try').onclick = async () => {
+    const r = await api('/api/tickets', { floor_id: floorId, text: `[Daily Drop: ${daily.title}] ${daily.try}`, kind: 'ask' });
+    toast('R&D ticket created. An agent is looking into it.'); openThread(r.id);
+  };
+}
+
 function renderBoard() {
   const f = S.floors.find(x => x.id === floorId);
   let banners = '';
@@ -213,6 +235,7 @@ function renderBoard() {
   if (f && !S.agents.some(a => a.floor_id === f.id && a.enabled && a.role === 'dev'))
     banners += `<div class="banner warn">No active developer in this workspace. Tickets will wait.<button class="btn sm" onclick="go('team')">Hire one</button></div>`;
   setHTML($('#board-banners'), banners);
+  renderDaily(f);
   $('#composer').placeholder = !f ? 'Add a workspace first'
     : mode === 'ask' ? `Ask a question about ${f.name}. An agent answers, nothing gets changed`
     : mode === 'later' ? `An idea for ${f.name} to consider later. Agents won't start it yet`
