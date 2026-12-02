@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path, PurePosixPath
@@ -279,6 +280,15 @@ def remove_worktree(floor, ticket):
                            cwd=floor["path"], capture_output=True)
 
 
+def run_tests(wt):
+    """Run unittest discovery in the worktree's tests/ folder. Returns (passed, output)."""
+    if not (Path(wt) / "tests").is_dir():
+        return True, "No tests/ folder; skipped."
+    p = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=wt,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return p.returncode == 0, (p.stdout + p.stderr).strip()
+
+
 # ----------------------------------------------------------------------------
 # The two roles
 # ----------------------------------------------------------------------------
@@ -306,6 +316,17 @@ def dev_job(agent, ticket):
             raise StepError("The agent made no changes")
         if changed:
             sh(["git", "commit", "-m", f"T-{ticket['id']}: {ticket['text'][:60]}"], wt, ticket, aid)
+
+        passed, output = run_tests(wt)
+        if not passed:
+            feedback = f"Tests failed:\n{output[-4000:]}"
+            if ticket["attempts"] + 1 < MAX_ATTEMPTS:
+                update_ticket(ticket["id"], status="todo", feedback=feedback)
+                log(ticket, "info", "Tests failed, sent back", aid)
+            else:
+                update_ticket(ticket["id"], status="failed", feedback=feedback)
+                log(ticket, "err", "Tests failed too many times. Needs a human.", aid)
+            return
 
         pr_url = ticket["pr_url"]
         if floor["github"]:
