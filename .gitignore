@@ -6,3 +6,4 @@ worktrees/
 shots/
 __pycache__/
 *.pyc
+attachments/

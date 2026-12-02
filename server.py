@@ -248,7 +248,13 @@ class Handler(BaseHTTPRequestHandler):
                 now, kind = time.time(), (d.get("kind") if d.get("kind") in ("ask", "plan") else "task")
                 status = "backlog" if kind == "task" and d.get("later") else "todo"   # backlog = parked, agents ignore it
                 tid = store.ex("INSERT INTO tickets (floor_id, text, kind, status, created, updated) VALUES (?,?,?,?,?,?)",
-                               (int(d["floor_id"]), text, kind, status, now, now))
+                               (int(d["floor_id"]), text, kind, "saving", now, now))   # agents skip it until files are saved
+                try:
+                    text += engine.save_attachments(tid, d.get("attachments"))
+                except engine.StepError:
+                    store.ex("DELETE FROM tickets WHERE id=?", (tid,))
+                    raise
+                store.update_ticket(tid, text=text, status=status)
                 if kind == "ask":
                     store.ex("INSERT INTO messages (ticket_id, who, text, ts) VALUES (?,?,?,?)", (tid, "you", text, now))
                 store.log({"id": tid, "floor_id": int(d["floor_id"])}, "me",
@@ -261,6 +267,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Write a message first")
                 if t["status"] != "answered":
                     raise ValueError("Wait for the current answer first")
+                text += engine.save_attachments(t["id"], d.get("attachments"))
                 store.ex("INSERT INTO messages (ticket_id, who, text, ts) VALUES (?,?,?,?)", (t["id"], "you", text, time.time()))
                 store.update_ticket(t["id"], status="todo")
                 store.log(t, "me", f'You asked: "{text}"')
