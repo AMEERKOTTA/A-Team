@@ -234,6 +234,11 @@ body[data-view="ask"] .fab, body[data-view="ask"] .composer-pop { display: none;
 .tcard .act .btn { flex: 1; justify-content: center; }
 .tcard .doing { font-size: 11.5px; color: var(--amber); margin-top: 7px; }
 .tcard .fb { font-size: 11.5px; color: var(--muted); margin-top: 7px; border-left: 2px solid var(--border-2); padding-left: 7px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.tcard .fb.blocked { white-space: pre-line; -webkit-line-clamp: 6; user-select: text; }
+.tcard .files { margin-top: 7px; display: flex; flex-direction: column; gap: 5px; }
+.tcard .file { display: flex; gap: 6px; align-items: center; font-size: 11.5px; }
+.tcard .file a { word-break: break-all; flex: 1; }
+.tcard .result { margin-top: 7px; color: var(--muted); white-space: pre-line; max-height: 140px; overflow: auto; border-left: 2px solid var(--green); padding-left: 7px; }
 
 /* live activity: centered floating window, opened from the button next to New task */
 .log-btn { display: inline-flex; align-items: center; gap: 7px; }

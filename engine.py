@@ -4,6 +4,7 @@ engine.py - where the work happens.
   heartbeat()      every few seconds: give each idle agent a ticket from its floor
   dev_job()        Dev agent: worktree -> Claude edits -> commit -> push/PR
   review_job()     Reviewer agent: reads the diff -> APPROVED / REJECTED
+  report_job()     Report task: preflight -> Claude writes a file to the output folder (no git)
   deploy()         only when YOU press Deploy: merge (+ optional deploy command)
   run_claude()     runs headless Claude Code and records tokens/cost per run
   GitHub helpers   connect repos as new floors
@@ -15,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -111,6 +113,7 @@ def _describe_tool(name, inp):
         "MultiEdit": f"Editing {short}", "Glob": f"Finding files {inp.get('pattern', '')}",
         "Grep": f"Searching for '{inp.get('pattern', '')}'",
         "Bash": f"Running {str(inp.get('command', ''))[:60]}",
+        "PowerShell": f"Running {str(inp.get('command', ''))[:60]}",
     }.get(name, f"Using {name}")
 
 
@@ -171,21 +174,25 @@ def add_claude_account(label):
     return slug
 
 
-def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None, timeout=CLAUDE_TIMEOUT):
+def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None, timeout=CLAUDE_TIMEOUT,
+               tools=None, add_dirs=(), disallowed=None):
     """role: overrides the agent's role (e.g. 'ask' = read-only).
     resume: a previous Claude session id, so the agent remembers the conversation.
     meta: dict that receives {'session_id': ...}.
-    timeout: seconds before Claude is killed and StepError is raised."""
+    timeout: seconds before Claude is killed and StepError is raised.
+    tools / add_dirs / disallowed: override the role's allowed tools, add folders, forbid tools (report tasks)."""
     role = role or agent["role"]
-    tools = TOOLS[role]
+    tools = tools or TOOLS[role]
     args = ["claude", "-p", "--output-format", "stream-json", "--verbose",
             "--permission-mode", "default" if role == "ask" else "acceptEdits", "--allowedTools", tools]
+    if disallowed:
+        args += ["--disallowedTools", disallowed]
     if agent.get("model"):
         args += ["--model", agent["model"]]
     if resume:
         args += ["--resume", resume]
-    if ATTACHMENTS.is_dir():   # let the agent read attached files outside its repo
-        args += ["--add-dir", str(ATTACHMENTS)]
+    for d in ([ATTACHMENTS] if ATTACHMENTS.is_dir() else []) + list(add_dirs):   # folders outside the repo
+        args += ["--add-dir", str(d)]
     acct = floor_claude(ticket["floor_id"])
     log(ticket, "cmd", f"$ claude -p <prompt> --model {agent.get('model') or 'default'} "
                        f"--allowedTools {tools}" + (" --resume <session>" if resume else "")
@@ -627,12 +634,181 @@ def plan_job(agent, ticket):
         if len(tasks) < 3:
             raise StepError(f"The plan had {len(tasks)} task(s); expected 3-7")
         note = attachment_note(ticket["text"])   # each planned task still sees the request's files
-        ids = store.add_tasks(ticket["floor_id"], [t + note for t in tasks])
+        kinds = [task_kind(t, floor["path"]) for t in tasks]
+        ids = store.add_tasks(ticket["floor_id"], [t + note for t in tasks], kinds)
         update_ticket(ticket["id"], status="done")
-        log(ticket, "ok", f"Planned T-{ticket['id']} into " + ", ".join(f"T-{i}" for i in ids), aid)
+        log(ticket, "ok", f"Planned T-{ticket['id']} into " + ", ".join(
+            f"T-{i}" + (" (manual)" if k == "manual" else "") for i, k in zip(ids, kinds)), aid)
     except Exception as e:
         log(ticket, "err", str(e), aid)
         update_ticket(ticket["id"], status="failed")
+
+
+# ----------------------------------------------------------------------------
+# Manual tasks: suggested work about this computer or A Team itself (not the
+# project's code) can't be done in a repo worktree, so it's never sent to an agent.
+# ----------------------------------------------------------------------------
+MANUAL_HINTS = re.compile(r"\.env(?![\w.-])|\.venv\b|settings\.local\.json|\bpermissions?\b|"
+                          r"\bA[- ]?Team(?:'s)?\s+(?:own\s+)?settings\b|\binstall(?:s|ed|ing)?\b", re.I)
+ABS_PATH = re.compile(r"(?<![\w/\\])(?:[A-Za-z]:[\\/]|~[\\/]|%\w+%)[^\s`'\"<>|]*")
+
+
+def _inside(path, folder):
+    path, folder = (os.path.normcase(os.path.abspath(os.path.expanduser(p))) for p in (path, folder))
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def task_kind(text, repo=None):
+    """'manual' if a suggested task is about the local machine or A Team itself (.env, .venv,
+    permissions, installing software, a path outside the repo), else 'task'."""
+    if MANUAL_HINTS.search(text):
+        return "manual"
+    for m in ABS_PATH.finditer(text):
+        if not repo or not _inside(m.group(0).rstrip(".,;:)"), repo):
+            return "manual"
+    return "task"
+
+
+# ----------------------------------------------------------------------------
+# Report tasks: read a project's data and save a file (e.g. .xlsx) to a folder
+# outside the repo. No worktree, branch, commit or PR: the deliverable is the file.
+# Settings live per floor in floors.report_cfg (JSON), never in the project repo.
+# ----------------------------------------------------------------------------
+TUNNEL_MSG = ("Database tunnel is not open. In PowerShell run:\n"
+              "ssh -N -L 15432:127.0.0.1:5432 ioeats   - then press Retry.")
+
+PLATFORM_CONTEXT = """You are producing a one-off report from the iO Kitchens database, not changing code.
+- Connect only through 127.0.0.1:15432 as the read-only role, using the git-ignored
+  `.env` in the working directory (DASHBOARD_PGUSER / DASHBOARD_PGPASSWORD).
+- Read CLAUDE.md and docs/daily-sales-report.md first. State in the report whether
+  figures follow the Daily Sales Report (core.daily_sales_day) or the Sales Tracker
+  (core.order_report); they differ on purpose.
+- core.daily_sales_day is one row per day x brand x kitchen: always sum() and GROUP BY.
+- Do not include customer emails or profiles unless the task explicitly asks.
+- Write the script to reports/<yyyy-mm-dd>-<slug>.py, run it with .venv\\Scripts\\python.exe,
+  save the .xlsx to the output folder as <slug>-<yyyy-mm-dd>.xlsx, then reply with the
+  file path, the totals, and any caveats. Do not commit."""
+
+# Never in a report session: committing, or reading the .env (scripts load it at run time)
+REPORT_DISALLOWED = ["Read(**/.env)", "Grep(**/.env)", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push:*)",
+                     "PowerShell(git add *)", "PowerShell(git commit *)", "PowerShell(git push *)"]
+
+REPORT_INSTRUCTIONS = """You are {name}, producing a report for the owner. This is a REPORT task, not a code change:
+no branch, no commit, no PR. Never run `git add`, `git commit` or `git push`.
+Never read, print or quote the `.env` file or any password; scripts load it themselves at run time.
+Working directory: {work_dir}
+Save the deliverable file(s) in this folder: {output_dir}
+Today is {today}.
+
+{context}
+
+REPORT T-{id}:
+{text}
+
+When done, reply with a short summary: the full path of each file you saved, the key totals, and any caveats."""
+
+
+def _rule_path(p):
+    """C:\\Users\\x -> //c/Users/x (how Claude Code permission rules spell absolute Windows paths)."""
+    p = str(p).replace("\\", "/")
+    return "//" + p[0].lower() + p[2:] if re.match(r"[A-Za-z]:/", p) else "/" + p
+
+
+def platform_report_cfg(floor):
+    out = str(Path.home() / "Downloads")
+    return {"output_dir": out, "work_dir": floor["path"], "extra_dirs": [out],
+            "allowed_tools": ["Read", "Grep", "Glob", "Write(reports/**)", "Edit(reports/**)",
+                              f"Write({_rule_path(out)}/**)", f"Edit({_rule_path(out)}/**)",
+                              r"PowerShell(.venv\Scripts\python.exe *)", r"PowerShell(.\.venv\Scripts\python.exe *)",
+                              "Bash(.venv/Scripts/python.exe:*)"],
+            "preflight": {"tcp": "127.0.0.1:15432", "message": TUNNEL_MSG},
+            "context_prompt": PLATFORM_CONTEXT}
+
+
+def seed_report_settings():
+    """The `platform` floor gets its report settings once (edit them in Settings afterwards)."""
+    for f in store.q("SELECT * FROM floors WHERE name='platform' AND report_cfg IS NULL"):
+        store.ex("UPDATE floors SET report_cfg=? WHERE id=?", (json.dumps(platform_report_cfg(f), indent=2), f["id"]))
+
+
+def report_cfg(floor):
+    try:
+        cfg = json.loads((floor or {}).get("report_cfg") or "null")
+    except json.JSONDecodeError:
+        return None
+    return cfg if isinstance(cfg, dict) and cfg.get("output_dir") else None
+
+
+def preflight(cfg):
+    """None if the project's data is reachable, else the message to show. Costs no tokens."""
+    pf = cfg.get("preflight") or {}
+    if pf.get("tcp"):
+        host, _, port = pf["tcp"].rpartition(":")
+        try:
+            with socket.create_connection((host or "127.0.0.1", int(port)), timeout=3):
+                pass
+        except (OSError, ValueError):
+            return pf.get("message") or f"Can't reach {pf['tcp']}"
+    return None
+
+
+def _files_in(folder):
+    folder = Path(folder)
+    return {str(p): p.stat().st_mtime for p in folder.iterdir() if p.is_file()} if folder.is_dir() else {}
+
+
+def report_job(agent, ticket):
+    floor = store.one("SELECT * FROM floors WHERE id=?", (ticket["floor_id"],))
+    aid = agent["id"]
+    try:
+        cfg = report_cfg(floor)
+        if not cfg:
+            raise StepError("This project has no report settings (Settings → workspace → Report settings)")
+        log(ticket, "info", f"{agent['name']} picked up report T-{ticket['id']}", aid)
+        blocked = preflight(cfg)
+        if blocked:
+            update_ticket(ticket["id"], status="blocked", feedback=blocked)
+            log(ticket, "err", "Blocked: " + blocked, aid)
+            return
+        out = Path(cfg["output_dir"])
+        work = cfg.get("work_dir") or floor["path"]
+        before = _files_in(out)
+        prompt = REPORT_INSTRUCTIONS.format(name=agent["name"], work_dir=work, output_dir=out,
+                                            today=time.strftime("%Y-%m-%d"), context=cfg.get("context_prompt") or "",
+                                            id=ticket["id"], text=ticket["text"])
+        meta = {}
+        summary = run_claude(ticket, agent, prompt, work, role="report", meta=meta,
+                             tools=",".join(cfg.get("allowed_tools") or ["Read", "Glob", "Grep", "Write", "Edit"]),
+                             add_dirs=cfg.get("extra_dirs") or [out], disallowed=",".join(REPORT_DISALLOWED))
+        summary = store.redact(summary)
+        log(ticket, "ai", f"{agent['name']} › {summary}", aid)
+        files = sorted(p for p, m in _files_in(out).items() if before.get(p) != m)
+        if not files:
+            raise StepError(f"The agent finished but saved no file in {out}")
+        update_ticket(ticket["id"], status="delivered", files=json.dumps(files), result=summary, feedback=None,
+                      session_id=meta.get("session_id"))
+        log(ticket, "ok", f"T-{ticket['id']} delivered: " + ", ".join(files), aid)
+    except Exception as e:
+        log(ticket, "err", str(e), aid)
+        update_ticket(ticket["id"], status="failed", feedback=store.redact(str(e)))
+
+
+def open_delivered(ticket_id, index, folder=False):
+    """Open a file a report task delivered (or its folder, with the file selected)."""
+    t = store.one("SELECT files FROM tickets WHERE id=?", (ticket_id,))
+    files = json.loads((t or {}).get("files") or "[]")
+    if not 0 <= index < len(files):
+        raise StepError("No such file on this ticket")
+    p = Path(files[index])
+    if not p.exists():
+        raise StepError(f"{p} no longer exists")
+    if sys.platform == "win32":
+        if folder:
+            subprocess.Popen(["explorer", f"/select,{p}"])
+        else:
+            os.startfile(p)
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(p.parent if folder else p)])
 
 
 # ----------------------------------------------------------------------------
@@ -884,6 +1060,8 @@ def heartbeat(is_logged_in):
                         continue
                     if a["role"] == "dev":   # plans first: they unlock several dev tickets
                         t, job = store.claim(a["floor_id"], "todo", "in_progress", a["id"], kind="plan"), plan_job
+                        if not t:
+                            t, job = store.claim(a["floor_id"], "todo", "in_progress", a["id"], kind="report"), report_job
                         if not t:
                             t, job = store.claim(a["floor_id"], "todo", "in_progress", a["id"]), dev_job
                     else:

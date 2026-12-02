@@ -12,6 +12,7 @@ Tables:
 """
 
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -50,6 +51,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     text      TEXT NOT NULL,
     status    TEXT NOT NULL DEFAULT 'todo',
               -- todo | in_progress | review | reviewing | awaiting_deploy | deploying | done | failed
+              -- (report tasks end in delivered | blocked)
     branch    TEXT,
     pr_url    TEXT,
     attempts  INTEGER NOT NULL DEFAULT 0,
@@ -142,6 +144,12 @@ def init():
         if "shipped_at" not in tcols:  # when the ticket was deployed (status -> done)
             _conn.execute("ALTER TABLE tickets ADD COLUMN shipped_at REAL")
             _conn.execute("UPDATE tickets SET shipped_at=updated WHERE status='done'")
+        if "files" not in tcols:       # report tasks: JSON list of the files they delivered
+            _conn.execute("ALTER TABLE tickets ADD COLUMN files TEXT")
+        if "result" not in tcols:      # report tasks: the agent's short summary
+            _conn.execute("ALTER TABLE tickets ADD COLUMN result TEXT")
+        if "report_cfg" not in cols:   # JSON report settings of this floor (output_dir, work_dir, preflight...)
+            _conn.execute("ALTER TABLE floors ADD COLUMN report_cfg TEXT")
     old = kv_get("plan_limits")                 # older versions kept one global plan-limit record
     if old and not kv_get("plan_limits:main"):
         kv_set("plan_limits:main", old)
@@ -173,8 +181,20 @@ def add_default_agents(floor_id):
     ex("INSERT INTO agents (name, role, floor_id, created) VALUES ('Reviewer 1', 'reviewer', ?, ?)", (floor_id, now))
 
 
+# Secrets never reach the activity log: PASSWORD=..., PGPASSWORD: ..., postgres://user:pass@host
+_SECRETS = [(re.compile(r"""(?i)(\b\w*PASSWORD\w*["']?\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)"""), r"\1***"),
+            (re.compile(r"(\w+://[^:/@\s]+:)[^@\s]+@"), r"\1***@")]
+
+
+def redact(text):
+    for pat, repl in _SECRETS:
+        text = pat.sub(repl, text)
+    return text
+
+
 def log(ticket, kind, text, agent_id=None):
     """ticket: a ticket dict (or None for floor-less messages)."""
+    text = redact(str(text))
     tid = ticket["id"] if ticket else None
     fid = ticket["floor_id"] if ticket else None
     try:
@@ -206,11 +226,13 @@ def claim(floor_id, from_status, to_status, agent_id, kind="task"):
         return t
 
 
-def add_tasks(floor_id, texts):
-    """Queue one dev ticket per text (used by "plan" tickets). Returns the new ticket ids."""
+def add_tasks(floor_id, texts, kinds=None):
+    """Queue one ticket per text (used by "plan" tickets). kinds: one per text, 'task' or 'manual'
+    (manual = for you to do by hand, never sent to an agent). Returns the new ticket ids."""
     now = time.time()
-    return [ex("INSERT INTO tickets (floor_id, text, kind, created, updated) VALUES (?,?,'task',?,?)",
-               (floor_id, text, now, now)) for text in texts]
+    kinds = kinds or ["task"] * len(texts)
+    return [ex("INSERT INTO tickets (floor_id, text, kind, created, updated) VALUES (?,?,?,?,?)",
+               (floor_id, text, kind, now, now)) for text, kind in zip(texts, kinds)]
 
 
 def add_daily_drop(floor_id, day, text):
