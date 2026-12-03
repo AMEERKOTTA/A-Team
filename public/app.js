@@ -133,6 +133,7 @@ function render() {
   if (view === 'team') renderTeam();
   if (view === 'ask') renderAsk();
   if (view === 'settings') renderSettings();
+  if (view === 'connectors') renderConnectors();
   if (view === 'overview') renderOverview();
 }
 
@@ -200,7 +201,7 @@ $('#top-meters').onclick = e => {
 
 function renderTopbar() {
   const f = S.floors.find(x => x.id === floorId);
-  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `R&D · ${f.name}` : 'R&D', team: 'Team', usage: 'Usage', overview: f ? `Overview · ${f.name}` : 'Overview', settings: 'Settings' };
+  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `R&D · ${f.name}` : 'R&D', team: 'Team', usage: 'Usage', connectors: 'Connectors', overview: f ? `Overview · ${f.name}` : 'Overview', settings: 'Settings' };
   $('#page-title').textContent = titles[view];
   $('#page-eyebrow').textContent = f && ['overview', 'board', 'timeline', 'ask'].includes(view) ? 'Workspace' : 'A Team';
   let sub = '';
@@ -213,7 +214,8 @@ function renderTopbar() {
   else if (view === 'ask') sub = 'Questions are answered read-only: no branches, no PRs';
   else if (view === 'team') sub = 'Who is in each workspace and what they are doing right now';
   else if (view === 'usage') sub = 'Tokens, cost and plan limits across the whole team';
-  else if (view === 'settings') sub = 'Accounts, workspaces and appearance';
+  else if (view === 'connectors') sub = 'MCP connectors each workspace\'s Claude account can reach. Test them before agents rely on them';
+  else if (view === 'settings') sub ='Accounts, workspaces and appearance';
   setHTML($('#page-sub'), sub);
   setHTML($('#top-meters'), topMeters(S.plan,(S.claude_accounts || []).find(a => a.id === S.floor_claude)));
 }
@@ -927,9 +929,6 @@ function renderSettings() {
         <div class="faint small" style="margin:6px 0">JSON: output_dir, work_dir, extra_dirs, allowed_tools, preflight {tcp, message}, context_prompt. Kept in A Team, not in the repo. Empty = no report tasks.</div>
         <textarea class="input mono" id="rc-${f.id}" rows="10" spellcheck="false">${esc(f.report_cfg || '')}</textarea>
         <button class="btn sm" data-saverc="${f.id}" style="margin-top:6px">Save report settings</button></details>
-      <div style="margin-top:8px"><button class="btn sm" data-testconn="${f.id}" ${connTests[f.id] === 'running' ? 'disabled' : ''}>
-        ${connTests[f.id] === 'running' ? 'Testing connectors…' : '🔌 Test connectors'}</button>
-        ${connRows(connTests[f.id])}</div>
     </div>
     <div><button class="btn sm danger" data-rmfloor="${f.id}">Remove</button></div></div>`).join('') || '<div class="empty">No workspaces</div>');
   $$('[data-flclaude]').forEach(s => s.onchange = () => api(`/api/floors/${s.dataset.flclaude}/settings`, { claude_account: s.value })
@@ -938,6 +937,24 @@ function renderSettings() {
     .then(() => { s.blur(); toast('Workspace will now use @' + s.value); refresh(); }));
   $$('[data-savedc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.savedc}/settings`, { deploy_cmd: $('#dc-' + b.dataset.savedc).value }).then(() => toast('Saved')));
   $$('[data-saverc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.saverc}/settings`, { report_cfg: $('#rc-' + b.dataset.saverc).value }).then(() => { toast('Report settings saved'); refresh(); }));
+  $$('[data-rmfloor]').forEach(b => b.onclick = () => confirm('Remove this workspace, its agents and tickets from A Team? (The repo folder on disk is kept.)') && api(`/api/floors/${b.dataset.rmfloor}/remove`, {}).then(refresh));
+}
+
+// ---------- CONNECTORS ----------
+// "Test connectors" results: floor id -> 'running' | {connectors: [{name, target, ok, status}]}
+const connTests = {};
+function renderConnectors() {
+  const CA = S.claude_accounts || [];
+  setHTML($('#conn-floors'), S.floors.map(f => {
+    const acct = CA.find(a => a.id === f.claude_account) || CA.find(a => a.default);
+    return `<div class="floor-row"><div>
+      <div style="display:flex;gap:8px;align-items:center"><b>${esc(f.name)}</b>
+        <span class="pill">✳ ${esc(acct?.label || 'Main')}</span></div>
+      <div style="margin-top:8px"><button class="btn sm" data-testconn="${f.id}" ${connTests[f.id] === 'running' ? 'disabled' : ''}>
+        ${connTests[f.id] === 'running' ? 'Testing connectors…' : '🔌 Test connectors'}</button>
+        ${connRows(connTests[f.id])}</div>
+    </div></div>`;
+  }).join('') || '<div class="empty">No workspaces</div>');
   $$('[data-testconn]').forEach(b => b.onclick = () => {
     const id = b.dataset.testconn;
     connTests[id] = 'running'; refresh();
@@ -945,11 +962,7 @@ function renderSettings() {
       .then(r => { connTests[id] = r; }, () => { delete connTests[id]; })
       .finally(refresh);
   });
-  $$('[data-rmfloor]').forEach(b => b.onclick = () => confirm('Remove this workspace, its agents and tickets from A Team? (The repo folder on disk is kept.)') && api(`/api/floors/${b.dataset.rmfloor}/remove`, {}).then(refresh));
 }
-
-// "Test connectors" results: floor id -> 'running' | {connectors: [{name, target, ok, status}]}
-const connTests = {};
 function connRows(t) {
   if (!t || t === 'running') return '';
   if (!t.connectors.length) return '<div class="faint small" style="margin-top:6px">No connectors found for this workspace\'s Claude account.</div>';
