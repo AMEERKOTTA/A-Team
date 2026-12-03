@@ -540,6 +540,47 @@ def parse_verdict(text):
         return text.strip().upper().startswith("APPROVED"), text
 
 
+RESERVED_DIRS = ("floors", "worktrees", "attachments")
+
+
+def reserved_paths(diff):
+    """Paths a unified diff adds or changes that belong to A Team's own runtime data:
+    first segment floors/, worktrees/ or attachments/, or a file named team.db*.
+    Deleting such a file is fine (that's the cleanup)."""
+    found, current = [], None
+    for line in diff.splitlines():
+        m = re.match(r'diff --git "?a/.*"? "?b/(.*?)"?$', line)
+        if m:
+            current = m.group(1)
+            if current not in found:
+                found.append(current)
+        elif line.startswith("deleted file mode") and current in found:
+            found.remove(current)
+    return [p for p in found
+            if p.split("/")[0].lower() in RESERVED_DIRS or p.rsplit("/", 1)[-1].lower().startswith("team.db")]
+
+
+def reserved_feedback(paths):
+    return ("This change creates files in A Team's own runtime directories, which must never be created "
+            "inside a workspace repo (floors/, worktrees/, attachments/ and team.db* are A Team's runtime data):\n"
+            + "".join(f"- {p}\n" for p in paths)
+            + "Move or remove them. If the ticket text itself asked for such a path, don't silently pick a "
+              "different location: reply with a NEEDS: line asking the owner where it should go.")
+
+
+def send_back_reserved(ticket, diff, agent_id=None):
+    """Fail the ticket back to todo (or failed, once out of attempts) if the diff touches
+    A Team's runtime directories. Returns True if it did."""
+    paths = reserved_paths(diff)
+    if not paths:
+        return False
+    status = "todo" if ticket["attempts"] < MAX_ATTEMPTS else "failed"
+    update_ticket(ticket["id"], status=status, feedback=reserved_feedback(paths))
+    log(ticket, "err", "Change touches A Team's runtime directories: " + ", ".join(paths)
+        + (". Sent back to the developers." if status == "todo" else ". Needs a human."), agent_id)
+    return True
+
+
 def review_job(agent, ticket):
     floor = store.one("SELECT * FROM floors WHERE id=?", (ticket["floor_id"],))
     aid = agent["id"]
@@ -553,6 +594,8 @@ def review_job(agent, ticket):
             send_back_conflict(ticket, conflict, aid)
             return
         diff = sh(["git", "diff", f"{floor['main_branch']}...HEAD"], wt, ticket, aid)
+        if send_back_reserved(ticket, diff, aid):
+            return
         passed, tests = run_test_suite(wt)
         log(ticket, "info", f"Tests: {tests.splitlines()[0]}", aid)
         if not passed:
@@ -1189,6 +1232,8 @@ def deploy(ticket_id):
         conflict = rebase_on_main(floor, t, wt)
         if conflict:
             send_back_conflict(t, conflict)
+            return
+        if send_back_reserved(t, sh(["git", "diff", f"{floor['main_branch']}...HEAD"], wt, t, show=False)):
             return
         passed, tests = run_test_suite(wt)
         if not passed:
