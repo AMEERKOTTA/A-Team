@@ -202,6 +202,15 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
 
 
+ALLOWED_ORIGINS = {f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}"}
+
+
+def foreign_origin(headers):
+    """True if a browser sent this request from another site (CSRF). No Origin = not a browser page: allow."""
+    origin = headers.get("Origin")
+    return bool(origin) and origin.rstrip("/") not in ALLOWED_ORIGINS
+
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, body, ctype="application/json", code=200):
         if not isinstance(body, bytes):
@@ -256,6 +265,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send({"error": "not found"}, code=404)
 
     def do_POST(self):
+        if foreign_origin(self.headers):
+            return self.send({"error": "cross-origin request refused"}, code=403)
         n = int(self.headers.get("Content-Length", 0))
         d = json.loads(self.rfile.read(n) or "{}")
         parts = urlparse(self.path).path.strip("/").split("/")   # e.g. ["api","tickets","3","deploy"]
