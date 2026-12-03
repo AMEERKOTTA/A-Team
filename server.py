@@ -265,10 +265,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send({"error": "not found"}, code=404)
 
     def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(n)   # read even when refusing: closing with unread data resets the socket on Windows
         if foreign_origin(self.headers):
             return self.send({"error": "cross-origin request refused"}, code=403)
-        n = int(self.headers.get("Content-Length", 0))
-        d = json.loads(self.rfile.read(n) or "{}")
+        d = json.loads(body or "{}")
         parts = urlparse(self.path).path.strip("/").split("/")   # e.g. ["api","tickets","3","deploy"]
         try:
             return self.send(self.route(parts, d) or {"ok": True})
