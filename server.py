@@ -79,6 +79,19 @@ def github_account():
     return cached("github", 15, check)
 
 
+def self_floor():
+    """A Team's own workspace (or None). Cached: finding it runs git once per workspace."""
+    return cached("self_floor", 30, engine.self_floor)
+
+
+def platform_check(text, floor_id):
+    """Is this request about A Team itself, filed on some other workspace?"""
+    own = self_floor()
+    on_self = bool(own) and floor_id is not None and int(floor_id) == own["id"]
+    return {"platform": bool(own) and not on_self and engine.looks_like_platform(text),
+            "self_floor_id": own["id"] if own else None, "self_floor_name": own["name"] if own else None}
+
+
 def open_console(args):
     """Open a visible console window (used for logins - you type there, not us)."""
     subprocess.Popen(args, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
@@ -108,7 +121,9 @@ def state(floor_id):
         WHERE m.ticket_id IN (SELECT id FROM tickets WHERE floor_id=? AND kind='ask') ORDER BY m.id""", (floor_id,))
     for m in messages:
         m["tasks"] = [t if isinstance(t, dict) else {"text": t} for t in json.loads(m["tasks"] or "[]")]
+    own = self_floor()
     return {
+        "self_floor_id": own["id"] if own else None, "self_floor_name": own["name"] if own else None,
         "now": time.time(),
         "app_version": store.kv_get("app_version"),   # changes when A Team updates itself
         "floors": floors, "agents": agents, "tickets": tickets, "logs": logs, "messages": messages,
@@ -348,6 +363,8 @@ class Handler(BaseHTTPRequestHandler):
             case ["api", "tickets", tid, "delete"]:
                 store.ex("DELETE FROM tickets WHERE id=? AND status IN ('backlog','todo','failed','done','answered','delivered','blocked')", (int(tid),))
                 store.ex("DELETE FROM messages WHERE ticket_id=? AND ticket_id NOT IN (SELECT id FROM tickets)", (int(tid),))
+            case ["api", "platform_check"]:                 # "this sounds like an A Team ticket" hint
+                return platform_check(d.get("text") or "", d.get("floor_id"))
             # --- agents ---
             case ["api", "agents"]:
                 name = (d.get("name") or "").strip()
