@@ -1361,6 +1361,28 @@ def self_floor():
     return next((f for f in store.q("SELECT * FROM floors") if is_self_floor(f)), None)
 
 
+def file_platform(ticket_id):
+    """File a ticket about A Team itself (something that broke while using it on another
+    workspace) as a new ticket on A Team's own workspace. Filing it twice returns the first copy."""
+    t = store.one("SELECT * FROM tickets WHERE id=?", (ticket_id,))
+    if not t:
+        raise StepError("No such ticket")
+    own = self_floor()
+    if not own:
+        raise StepError("A Team's own workspace isn't added yet")
+    if t["floor_id"] == own["id"]:
+        raise StepError(f"T-{t['id']} is already on {own['name']}")
+    src = store.one("SELECT name FROM floors WHERE id=?", (t["floor_id"],)) or {}
+    mark = f"[From T-{t['id']}"
+    dup = store.one("SELECT id FROM tickets WHERE floor_id=? AND text LIKE ? ORDER BY id LIMIT 1",
+                    (own["id"], mark + " %"))
+    if dup:
+        return dup["id"]
+    new_id = store.add_tasks(own["id"], [f"{mark} on {src.get('name', '?')}] {t['text']}"])[0]
+    log(t, "info", f"Filed T-{t['id']} on {own['name']} as T-{new_id}")
+    return new_id
+
+
 def self_update(floor=None, t=None):
     """Returns a short status message. t (a ticket) only decides where the log lines go."""
     floor = floor or self_floor() or {}
