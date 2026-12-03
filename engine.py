@@ -420,6 +420,35 @@ def project_notes(repo):
     return ""
 
 
+PLATFORM_NOTE = ("\n\nIf something about A Team itself (the platform running you, not this project) got in "
+                 "your way, e.g. a tool or permission was denied, a command was missing or the setup was "
+                 "wrong, add one line per problem to your final reply: `PLATFORM: <what went wrong>`. "
+                 "Leave it out if nothing did.")
+PLATFORM_LINE = re.compile(r"^\s*PLATFORM:\s*(.+)$", re.M)
+
+
+def platform_note(floor):
+    """PLATFORM_NOTE for a project's agents; '' on A Team's own workspace (there, it's just the project)."""
+    return "" if is_self_floor(floor) else PLATFORM_NOTE
+
+
+def parse_platform(text):
+    """Every `PLATFORM: ...` line in an agent's reply, without ** and duplicates, joined by newlines."""
+    found = []
+    for m in PLATFORM_LINE.finditer((text or "").replace("**", "")):
+        line = m.group(1).strip()
+        if line and line not in found:
+            found.append(line)
+    return "\n".join(found)
+
+
+def save_platform(ticket, text):
+    """Store the PLATFORM: lines of an agent's reply on the ticket (if there are any)."""
+    issue = parse_platform(text)
+    if issue:
+        update_ticket(ticket["id"], platform_issue=issue)
+
+
 # ----------------------------------------------------------------------------
 # The two roles
 # ----------------------------------------------------------------------------
@@ -461,6 +490,7 @@ def dev_job(agent, ticket):
         prompt += ("\nBefore replying, run the project's tests (e.g. `python -m unittest discover -s tests` "
                    "if there is a tests/ folder) and fix any failures.")
         prompt += "\nKeep changes small and focused. When done, reply with a 2-3 line summary of what you changed."
+        prompt += platform_note(floor)
 
         meta = {}
         summary = None
@@ -474,6 +504,7 @@ def dev_job(agent, ticket):
         if meta.get("session_id"):
             update_ticket(ticket["id"], session_id=meta["session_id"])
         log(ticket, "ai", f"{agent['name']} › {summary}", aid)
+        save_platform(ticket, summary)
 
         sh(["git", "add", "-A"], wt, show=False)
         if conflicted:
@@ -525,7 +556,8 @@ def dev_job(agent, ticket):
 
 def parse_verdict(text):
     """Return (approved, feedback) from the reviewer's reply.
-    Expects JSON {"verdict": "APPROVED|REJECTED", "issues": [...]}; falls back to the first-line check."""
+    Expects JSON {"verdict": "APPROVED|REJECTED", "issues": [...]} (an optional "platform" key is ignored here);
+    falls back to the first-line check."""
     try:
         data = json.loads(text[text.index("{"):text.rindex("}") + 1])
         verdict = str(data["verdict"]).strip().upper()
@@ -538,6 +570,17 @@ def parse_verdict(text):
         return verdict == "APPROVED", feedback
     except (ValueError, KeyError, TypeError, AttributeError):
         return text.strip().upper().startswith("APPROVED"), text
+
+
+def verdict_platform_lines(text):
+    """The reviewer's optional JSON "platform" key as `PLATFORM: ...` lines, so parse_platform reads them."""
+    try:
+        items = json.loads(text[text.index("{"):text.rindex("}") + 1]).get("platform") or []
+    except (ValueError, TypeError, AttributeError):
+        return ""
+    if not isinstance(items, list):
+        items = [items]
+    return "\n".join(f"PLATFORM: {i}" for i in items if str(i).strip())
 
 
 RESERVED_DIRS = ("floors", "worktrees", "attachments")
@@ -614,8 +657,13 @@ def review_job(agent, ticket):
                   f"DIFF:\n{diff[:60000]}\n\n"
                   f'Reply with ONLY a JSON object, no other text: {{"verdict": "APPROVED" or "REJECTED", '
                   f'"issues": ["short description of each problem", ...]}} (issues empty if approved).')
+        if platform_note(floor):
+            prompt += (' If something about A Team itself (the platform running you, not this project) got in '
+                       'your way, e.g. a tool or permission was denied, add an optional "platform": '
+                       '["short description of each such problem"] key to the JSON.')
         verdict = run_claude(ticket, agent, prompt, wt)
         log(ticket, "ai", f"{agent['name']} › {verdict}", aid)
+        save_platform(ticket, verdict + "\n" + verdict_platform_lines(verdict))
 
         approved, feedback = parse_verdict(verdict)
         if approved:
@@ -666,7 +714,7 @@ def ask_job(agent, ticket):
         question = msgs[-1]["text"] if msgs else ticket["text"]
         log(ticket, "info", f"{agent['name']} is answering: {question[:80]}", aid)
         meta = {}
-        intro = ASK_INSTRUCTIONS.format(name=agent["name"])
+        intro = ASK_INSTRUCTIONS.format(name=agent["name"]) + platform_note(floor)
         answer = None
         if ticket["session_id"]:
             try:   # follow-up: continue the same Claude session, so it remembers everything
@@ -681,6 +729,7 @@ def ask_job(agent, ticket):
 
         store.ex("INSERT INTO messages (ticket_id, who, agent_id, text, tasks, ts) VALUES (?,?,?,?,?,?)",
                  (ticket["id"], "agent", aid, answer, json.dumps(parse_tasks(answer)), time.time()))
+        save_platform(ticket, answer)
         update_ticket(ticket["id"], status="answered", session_id=meta.get("session_id") or ticket["session_id"])
         log(ticket, "ok", f"{agent['name']} answered T-{ticket['id']}", aid)
     except Exception as e:
@@ -916,9 +965,10 @@ def plan_job(agent, ticket):
     aid = agent["id"]
     try:
         log(ticket, "info", f"{agent['name']} is planning T-{ticket['id']}", aid)
-        plan = run_claude(ticket, agent, PLAN_INSTRUCTIONS.format(name=agent["name"], request=ticket["text"]),
-                          floor["path"], role="ask")
+        plan = run_claude(ticket, agent, PLAN_INSTRUCTIONS.format(name=agent["name"], request=ticket["text"])
+                          + platform_note(floor), floor["path"], role="ask")
         log(ticket, "ai", f"{agent['name']} › {plan}", aid)
+        save_platform(ticket, plan)
         tasks = parse_tasks(plan)
         if len(tasks) < 3:
             raise StepError(f"The plan had {len(tasks)} task(s); expected 3-7")
@@ -1064,13 +1114,14 @@ def report_job(agent, ticket):
         before = _files_in(out)
         prompt = REPORT_INSTRUCTIONS.format(name=agent["name"], work_dir=work, output_dir=out,
                                             today=time.strftime("%Y-%m-%d"), context=cfg.get("context_prompt") or "",
-                                            id=ticket["id"], text=ticket["text"])
+                                            id=ticket["id"], text=ticket["text"]) + platform_note(floor)
         meta = {}
         summary = run_claude(ticket, agent, prompt, work, role="report", meta=meta,
                              tools=",".join(cfg.get("allowed_tools") or ["Read", "Glob", "Grep", "Write", "Edit"]),
                              add_dirs=cfg.get("extra_dirs") or [out], disallowed=",".join(REPORT_DISALLOWED))
         summary = store.redact(summary)
         log(ticket, "ai", f"{agent['name']} › {summary}", aid)
+        save_platform(ticket, summary)
         files = sorted(p for p, m in _files_in(out).items() if before.get(p) != m)
         if not files:
             raise StepError(f"The agent finished but saved no file in {out}")
