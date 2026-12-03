@@ -127,7 +127,8 @@ def state(floor_id):
         "now": time.time(),
         "app_version": store.kv_get("app_version"),   # changes when A Team updates itself
         "floors": floors, "agents": agents, "tickets": tickets, "logs": logs, "messages": messages,
-        "claude": claude_account(), "claude_accounts": claude_accounts(), "github": github_account(),
+        "extras": store.extras(floor_id),   # skills / connectors of the selected floor only
+        "claude":claude_account(), "claude_accounts": claude_accounts(), "github": github_account(),
         "floor_claude": engine.floor_claude(floor_id) if floor_id else engine.default_claude(),
         "plan": store.kv_get(f"plan_limits:{engine.floor_claude(floor_id) if floor_id else engine.default_claude()}"),
     }
@@ -414,8 +415,15 @@ class Handler(BaseHTTPRequestHandler):
                     store.ex("UPDATE floors SET report_cfg=? WHERE id=?", (raw or None, int(fid)))
             case ["api", "floors", fid, "connectors", "test"]:   # ✓/✗ per MCP connector
                 return engine.test_connectors(int(fid))
+            case ["api", "floors", fid, "extras"]:              # add a skill / connector to one floor
+                return {"id": store.add_extra(int(fid), d.get("kind"), d.get("name"), d.get("overrides_json"))}
+            case ["api", "extras", xid, "update"]:              # {enabled?, overrides_json?}
+                store.update_extra(int(xid), d.get("enabled"), d["overrides_json"] if "overrides_json" in d else ...)
+            case ["api", "extras", xid, "remove"]:
+                store.remove_extra(int(xid))
             case ["api", "floors", fid, "remove"]:
                 f = int(fid)
+                store.ex("DELETE FROM floor_extras WHERE floor_id=?", (f,))
                 store.ex("DELETE FROM agents WHERE floor_id=?", (f,))
                 store.ex("DELETE FROM tickets WHERE floor_id=?", (f,))
                 store.ex("DELETE FROM floors WHERE id=?", (f,))   # the repo folder itself is left on disk
