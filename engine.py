@@ -868,7 +868,7 @@ def copy_attachments(src_id, new_id):
     return ATTACH_MARK + "\n".join(f"- {p}" for p in paths)
 
 
-W_NS ="{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
 def docx_text(path):
