@@ -1300,6 +1300,45 @@ def self_floor():
     return next((f for f in store.q("SELECT * FROM floors") if is_self_floor(f)), None)
 
 
+# Beyond store.redact (passwords, user:pass@ URLs): API keys and tokens that could sit in a request
+_MORE_SECRETS = [(re.compile(r"""(?i)(\b\w*(?:TOKEN|SECRET|API_?KEY|ACCESS_?KEY)\w*["']?\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)"""),
+                  r"\1***"),
+                 (re.compile(r"(?i)(\bBearer\s+)[\w.~+/=-]+"), r"\1***"),
+                 (re.compile(r"\b(?:sk-ant-[\w-]+|sk-[\w-]{20,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|"
+                             r"xox[abpr]-[\w-]+|AKIA[0-9A-Z]{16})"), "***")]
+
+
+def redact_secrets(text):
+    """text with passwords, tokens and API keys replaced by ***, safe to copy onto another workspace."""
+    text = store.redact(str(text or ""))
+    for pat, repl in _MORE_SECRETS:
+        text = pat.sub(repl, text)
+    return text
+
+
+def platform_task_text(t, source_name):
+    """The text of the A Team ticket filed for a platform issue an agent hit on another workspace."""
+    text = t["text"] or ""
+    note = attachment_note(text)
+    request = text[:len(text) - len(note)].strip() if note else text.strip()
+    return redact_secrets(f"{(t.get('platform_issue') or '').strip()}\n\n"
+                          f"Reported on workspace {source_name}, T-{t['id']}. Original request:\n{request}")
+
+
+def file_platform_issue(ticket_id):
+    """Create a `todo` task on A Team's own workspace for a ticket's platform_issue. Returns its id."""
+    t = store.one("SELECT * FROM tickets WHERE id=?", (ticket_id,))
+    if not t:
+        raise ValueError("No such ticket")
+    own = self_floor()
+    if not own:
+        raise ValueError("Add the A-Team repo as a workspace to file this.")
+    src = store.one("SELECT name FROM floors WHERE id=?", (t["floor_id"],)) or {}
+    new_id = store.add_tasks(own["id"], [platform_task_text(t, src.get("name", "?"))])[0]
+    log(t, "info", f"Filed T-{t['id']}'s platform issue on {own['name']} as T-{new_id}")
+    return new_id
+
+
 def self_update(floor=None, t=None):
     """Returns a short status message. t (a ticket) only decides where the log lines go."""
     floor = floor or self_floor() or {}
