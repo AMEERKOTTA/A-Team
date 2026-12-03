@@ -148,6 +148,8 @@ def init():
             _conn.execute("ALTER TABLE tickets ADD COLUMN files TEXT")
         if "result" not in tcols:      # report tasks: the agent's short summary
             _conn.execute("ALTER TABLE tickets ADD COLUMN result TEXT")
+        if "platform_ticket" not in tcols:  # id of the A Team ticket filed for this ticket's platform issue
+            _conn.execute("ALTER TABLE tickets ADD COLUMN platform_ticket INTEGER")
         if "report_cfg" not in cols:   # JSON report settings of this floor (output_dir, work_dir, preflight...)
             _conn.execute("ALTER TABLE floors ADD COLUMN report_cfg TEXT")
     old = kv_get("plan_limits")                 # older versions kept one global plan-limit record

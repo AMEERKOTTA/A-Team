@@ -1300,6 +1300,19 @@ def self_floor():
     return next((f for f in store.q("SELECT * FROM floors") if is_self_floor(f)), None)
 
 
+def link_platform(ticket_id, new_id):
+    """Remember that ticket_id's platform issue was filed as new_id, and log it on both tickets."""
+    t = store.one("SELECT * FROM tickets WHERE id=?", (ticket_id,))
+    new = store.one("SELECT * FROM tickets WHERE id=?", (new_id,))
+    if not t or not new:
+        raise ValueError("No such ticket")
+    store.ex("UPDATE tickets SET platform_ticket=? WHERE id=?", (new_id, ticket_id))
+    own = store.one("SELECT name FROM floors WHERE id=?", (new["floor_id"],)) or {}
+    src = store.one("SELECT name FROM floors WHERE id=?", (t["floor_id"],)) or {}
+    log(t, "info", f"Platform issue filed on {own.get('name', '?')} as T-{new_id}")
+    log(new, "info", f"Filed from T-{ticket_id} on {src.get('name', '?')}")
+
+
 def self_update(floor=None, t=None):
     """Returns a short status message. t (a ticket) only decides where the log lines go."""
     floor = floor or self_floor() or {}
