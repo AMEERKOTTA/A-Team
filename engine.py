@@ -714,6 +714,24 @@ def extract_text(path):
         return None
 
 
+def office_sidecar(path):
+    """Claude's Read tool can't open .docx/.xlsx/.pptx, so save their text next to them as
+    <name>.txt (e.g. report.docx.txt). Returns the sidecar's path, or None (other type / unreadable)."""
+    path = Path(path)
+    ext = path.suffix.lower()
+    if ext not in (".docx", ".xlsx", ".pptx"):
+        return None
+    try:
+        text = docx_text(path) if ext == ".docx" else xlsx_text(path) if ext == ".xlsx" else extract_text(path)
+    except Exception:                              # corrupt file: fall back to the simpler reader
+        text = extract_text(path)
+    if text is None:
+        return None
+    out = path.with_name(path.name + ".txt")
+    out.write_text(text, encoding="utf-8")
+    return out
+
+
 def save_attachments(ticket_id, files):
     """files: [{"name": "spec.pdf", "data": "<base64 or data: URL>"}].
     Saves them under attachments/<ticket_id>/ and returns the text to append to the prompt ('' if none)."""
@@ -737,6 +755,9 @@ def save_attachments(ticket_id, files):
             dest = folder / f"{Path(name).stem}-{n}{Path(name).suffix}"
         dest.write_bytes(raw)
         paths.append(dest.resolve())
+        sidecar = office_sidecar(dest)
+        if sidecar:
+            paths.append(sidecar.resolve())
     return ATTACH_MARK + "\n".join(f"- {p}" for p in paths)
 
 
