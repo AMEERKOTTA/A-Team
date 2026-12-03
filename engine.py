@@ -853,7 +853,22 @@ def save_attachments(ticket_id, files):
     return ATTACH_MARK + "\n".join(f"- {p}" for p in paths)
 
 
-W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+def copy_attachments(src_id, new_id):
+    """Copy attachments/<src_id>/ (office .txt sidecars included) to attachments/<new_id>/ and
+    return the attachments section for the new ticket, listing the new paths ('' if none)."""
+    src = ATTACHMENTS / str(int(src_id))
+    if not src.is_dir() or not any(src.iterdir()):
+        return ""
+    dest = ATTACHMENTS / str(int(new_id))
+    shutil.copytree(src, dest, dirs_exist_ok=True)
+    for f in sorted(dest.iterdir()):               # uploaded before sidecars existed: make one now
+        if f.is_file() and not f.with_name(f.name + ".txt").exists():
+            office_sidecar(f)
+    paths = [f.resolve() for f in sorted(dest.iterdir()) if f.is_file()]
+    return ATTACH_MARK + "\n".join(f"- {p}" for p in paths)
+
+
+W_NS ="{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
 def docx_text(path):
