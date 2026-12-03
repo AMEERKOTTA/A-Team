@@ -412,6 +412,8 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError("Report settings need at least an output_dir")
                         raw = json.dumps(cfg, indent=2)
                     store.ex("UPDATE floors SET report_cfg=? WHERE id=?", (raw or None, int(fid)))
+            case ["api", "floors", fid, "connectors", "test"]:   # ✓/✗ per MCP connector
+                return engine.test_connectors(int(fid))
             case ["api", "floors", fid, "remove"]:
                 f = int(fid)
                 store.ex("DELETE FROM agents WHERE floor_id=?", (f,))

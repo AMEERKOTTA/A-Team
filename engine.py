@@ -178,6 +178,53 @@ def add_claude_account(label):
     return slug
 
 
+# ----------------------------------------------------------------------------
+# Connectors (MCP servers): the floor's repo .mcp.json + the servers A Team adds
+# for it (kv mcp_servers:<floor id>). "Test connectors" asks `claude mcp list`.
+# ----------------------------------------------------------------------------
+_MCP_LINE = re.compile(r"^(.+?): (.*) - ([✓✗!⚠])\s*(.*)$")
+
+
+def mcp_config(floor_id):
+    """The generated MCP config for a floor: {"mcpServers": {...}}."""
+    servers = {}
+    f = store.one("SELECT path FROM floors WHERE id=?", (floor_id,))
+    repo_cfg = Path(f["path"]) / ".mcp.json" if f and f["path"] else None
+    if repo_cfg and repo_cfg.is_file():
+        try:
+            servers.update(json.loads(repo_cfg.read_text(encoding="utf-8")).get("mcpServers") or {})
+        except (json.JSONDecodeError, OSError, AttributeError):
+            pass
+    servers.update(store.kv_get(f"mcp_servers:{floor_id}") or {})
+    return {"mcpServers": servers}
+
+
+def parse_mcp_list(out):
+    """`claude mcp list` output -> [{name, target, ok, status}] (one per connector line)."""
+    rows = []
+    for line in (out or "").splitlines():
+        m = _MCP_LINE.match(line.strip())
+        if m:
+            name, target, mark, status = m.groups()
+            rows.append({"name": name, "target": target, "ok": mark == "✓", "status": status.strip()})
+    return rows
+
+
+def test_connectors(floor_id):
+    """Run `claude mcp list` as the floor's Claude account, with its generated MCP config."""
+    with tempfile.TemporaryDirectory(prefix="a-team-mcp-") as d:
+        (Path(d) / ".mcp.json").write_text(json.dumps(mcp_config(floor_id), indent=2), encoding="utf-8")
+        try:
+            p = subprocess.run(["claude", "mcp", "list"], cwd=d, capture_output=True, text=True, timeout=120,
+                               encoding="utf-8", errors="replace", env=claude_env(floor_claude(floor_id)))
+        except subprocess.TimeoutExpired:
+            raise StepError("claude mcp list took longer than 2 min")
+    rows = parse_mcp_list(p.stdout)
+    if p.returncode != 0 and not rows:
+        raise StepError("claude mcp list failed: " + (p.stderr or p.stdout).strip()[:600])
+    return {"connectors": rows, "tested": time.time()}
+
+
 def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None, timeout=CLAUDE_TIMEOUT,
                tools=None, add_dirs=(), disallowed=None):
     """role: overrides the agent's role (e.g. 'ask' = read-only).
