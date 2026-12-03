@@ -1343,6 +1343,16 @@ def is_self_floor(floor):
     return _repo_slug(origin) == floor["github"].lower()
 
 
+PLATFORM_WORDS = re.compile(
+    r"\b(a[ -]team|agents?|workspaces?|the board|deploy button|r&d tab|usage page|tickets?|heartbeat|attachments?)\b",
+    re.IGNORECASE)
+
+
+def looks_like_platform(text):
+    """Does this request sound like it's about A Team itself (not the workspace's own project)?"""
+    return bool(PLATFORM_WORDS.search(text or ""))
+
+
 def app_version():
     return subprocess.run(["git", "rev-parse", "HEAD"], cwd=HERE, capture_output=True, text=True).stdout.strip()
 
