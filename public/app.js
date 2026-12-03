@@ -1,6 +1,6 @@
 // ===================================================================
 // A Team dashboard - polls the server and renders the views:
-//   Overview (default), Board (tickets + live log), Timeline, R&D, Team (agents), Usage (tokens), Settings
+//   Overview (default), Board (tickets + live log), Timeline, R&D, Team (agents), Usage (tokens), Connections & Skills, Settings
 // ===================================================================
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -134,6 +134,7 @@ function render() {
   if (view === 'ask') renderAsk();
   if (view === 'settings') renderSettings();
   if (view === 'overview') renderOverview();
+  if (view === 'extras') renderExtras();
 }
 
 // ---------- sidebar + topbar ----------
@@ -200,7 +201,7 @@ $('#top-meters').onclick = e => {
 
 function renderTopbar() {
   const f = S.floors.find(x => x.id === floorId);
-  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `R&D · ${f.name}` : 'R&D', team: 'Team', usage: 'Usage', overview: f ? `Overview · ${f.name}` : 'Overview', settings: 'Settings' };
+  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `R&D · ${f.name}` : 'R&D', team: 'Team', usage: 'Usage', overview: f ? `Overview · ${f.name}` : 'Overview', settings: 'Settings', extras: 'Connections & Skills' };
   $('#page-title').textContent = titles[view];
   $('#page-eyebrow').textContent = f && ['overview', 'board', 'timeline', 'ask'].includes(view) ? 'Workspace' : 'A Team';
   let sub = '';
@@ -208,12 +209,13 @@ function renderTopbar() {
   else if (['overview', 'board'].includes(view) && f) {
     sub = `<span>⎇ ${esc(f.main_branch)}</span>` +
       (f.github ? `<a href="https://github.com/${esc(f.github)}" target="_blank">github.com/${esc(f.github)}</a>` : '<span class="pill">local only</span>') +
-      `<span>${S.agents.filter(a => a.floor_id === f.id).length} agents</span>`;
+      `<span>${S.agents.filter(a => a.floor_id === f.id).length} agents</span>` + extraChips(f);
   } else if (view === 'timeline') sub = 'What the team shipped, from the tickets marked done, and ideas parked for later';
   else if (view === 'ask') sub = 'Questions are answered read-only: no branches, no PRs';
   else if (view === 'team') sub = 'Who is in each workspace and what they are doing right now';
   else if (view === 'usage') sub = 'Tokens, cost and plan limits across the whole team';
   else if (view === 'settings') sub = 'Accounts, workspaces and appearance';
+  else if (view === 'extras') sub = 'Pick the skills and connections each workspace\'s agents can use';
   setHTML($('#page-sub'), sub);
   setHTML($('#top-meters'), topMeters(S.plan,(S.claude_accounts || []).find(a => a.id === S.floor_claude)));
 }
@@ -853,6 +855,49 @@ async function loadUsage() {
 }
 
 // ---------- SETTINGS ----------
+// ---------- CONNECTIONS & SKILLS ----------
+// S.extras_catalog = [{kind: 'skill'|'connector', name, label?, description?, available?}]
+// floor.extras     = [{kind, name, enabled}]   (the floor_extras rows of that workspace)
+const EXTRA_KINDS = { skill: { one: 'skill', icon: '✦' }, connector: { one: 'connection', icon: '⇄' } };
+const extraOn = (f, kind, name) => (f.extras || []).some(e => e.kind === kind && e.name === name && e.enabled);
+
+// header chips: what the current workspace's agents get
+function extraChips(f) {
+  const on = (f.extras || []).filter(e => e.enabled && EXTRA_KINDS[e.kind]);
+  if (!on.length) return '';
+  const label = e => (S.extras_catalog || []).find(c => c.kind === e.kind && c.name === e.name)?.label || e.name;
+  return `<span class="extra-chips">${on.map(e => `<span class="pill extra ${e.kind}" title="${esc(EXTRA_KINDS[e.kind].one)} on in this workspace">${EXTRA_KINDS[e.kind].icon} ${esc(label(e))}</span>`).join('')}</span>`;
+}
+
+function renderExtras() {
+  const cat = S.extras_catalog || [];
+  for (const kind of Object.keys(EXTRA_KINDS)) {
+    // catalog items, plus anything a workspace still has on that's no longer in the catalog
+    const items = cat.filter(c => c.kind === kind);
+    S.floors.forEach(f => (f.extras || []).forEach(e => {
+      if (e.kind === kind && !items.some(c => c.name === e.name)) items.push({ kind, name: e.name, available: false });
+    }));
+    const el = $('#extras-' + kind);
+    if (!S.floors.length) { setHTML(el, '<div class="empty">No workspaces yet. Add one in Settings.</div>'); continue; }
+    if (!items.length) { setHTML(el, `<div class="empty">No ${EXTRA_KINDS[kind].one}s found on this computer yet</div>`); continue; }
+    setHTML(el, `<div class="extras-scroll"><table class="t extras"><tr><th>${kind === 'skill' ? 'Skill' : 'Connection'}</th>
+      ${S.floors.map(f => `<th class="ws" title="${esc(f.name)}">${esc(f.name)}</th>`).join('')}</tr>
+      ${items.map(c => `<tr><td><b>${esc(c.label || c.name)}</b> ${c.available === false ? '<span class="pill warn">not found</span>' : ''}
+          ${c.label && c.label !== c.name ? `<span class="mono faint">${esc(c.name)}</span>` : ''}
+          ${c.description ? `<div class="faint small">${esc(c.description)}</div>` : ''}</td>
+        ${S.floors.map(f => `<td class="ws"><input type="checkbox" data-extra="${f.id}" data-kind="${kind}" data-name="${esc(c.name)}"
+          title="Use in ${esc(f.name)}" ${extraOn(f, kind, c.name) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}
+    </table></div>`);
+  }
+  $$('[data-extra]').forEach(b => b.onchange = () => {
+    const { extra, kind, name } = b.dataset, enabled = b.checked;
+    b.blur();     // let setHTML re-render the table once the change is saved
+    api(`/api/floors/${extra}/extras`, { kind, name, enabled })
+      .then(() => { toast(`${name} ${enabled ? 'on' : 'off'} in ${S.floors.find(f => f.id === +extra)?.name || 'workspace'}`); refresh(); })
+      .catch(() => { b.checked = !enabled; });
+  });
+}
+
 function renderSettings() {
   const c = S.claude || {}, g = S.github || {};
   const CA = S.claude_accounts || [];

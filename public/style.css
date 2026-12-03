@@ -302,6 +302,15 @@ table.t th { text-align: left; color: var(--muted); font-weight: 500; font-size:
 table.t td { padding: 10px; border-bottom: 1px solid var(--border); }
 table.t tr:last-child td { border-bottom: 0; }
 table.t .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ---------- Connections & Skills ---------- */
+.extras-scroll { overflow-x: auto; }
+table.extras th.ws, table.extras td.ws { text-align: center; width: 1%; max-width: 140px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+table.extras input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+table.extras tr:hover td { background: var(--hover); }
+.extra-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.pill.extra.skill { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.pill.extra.connector { background: var(--blue-soft); color: var(--blue); border-color: transparent; }
 .inbar { height: 5px; background: var(--panel-2); border-radius: 99px; margin-top: 5px; overflow: hidden; }
 .inbar i { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
 
