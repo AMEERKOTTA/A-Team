@@ -351,6 +351,22 @@ def run_test_suite(wt):
     return False, f"FAILED (exit {p.returncode}):\n{out[-4000:]}"
 
 
+def run_test_cmd(cmd, wt):
+    """Run the workspace's own test command in the worktree (the deploy gate).
+    Returns (passed, summary) like run_test_suite."""
+    try:
+        p = subprocess.run(["powershell", "-NoProfile", "-Command", cmd], cwd=wt, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=600)
+    except subprocess.TimeoutExpired:
+        return False, f"FAILED: `{cmd}` timed out after 600s"
+    except Exception as e:
+        return False, f"FAILED: could not run `{cmd}`: {e}"
+    out = (p.stdout + p.stderr).strip()
+    if p.returncode == 0:
+        return True, "PASSED: " + (out.splitlines()[-1] if out else f"`{cmd}` exited 0")
+    return False, f"FAILED: `{cmd}` (exit {p.returncode}):\n{out[-4000:]}"
+
+
 def rebase_on_main(floor, ticket, wt, agent_id=None, keep_conflict=False):
     """Rebase the ticket branch onto main. Returns None if fine, or the conflict output.
     If the branch moved and the floor is on GitHub, force-push it so the PR matches.
@@ -1190,12 +1206,17 @@ def deploy(ticket_id):
         if conflict:
             send_back_conflict(t, conflict)
             return
-        passed, tests = run_test_suite(wt)
-        if not passed:
-            update_ticket(t["id"], status="todo",
-                          feedback=f"Tests failed after rebasing onto main. Fix them against the latest main:\n{tests}")
-            log(t, "info", "Tests failed after rebasing onto main, sent back to the developers")
-            return
+        if floor.get("test_cmd"):   # the deploy gate; no test_cmd = no gate (never guess one)
+            passed, tests = run_test_cmd(floor["test_cmd"], wt)
+            update_ticket(t["id"], tests="passed" if passed else "failed")
+            log(t, "ok" if passed else "err", f"Deploy tests: {tests[-800:]}")
+            if not passed:
+                update_ticket(t["id"], status="todo",
+                              feedback=f"Tests failed before deploy, nothing was merged. Fix them against the latest main:\n{tests}")
+                log(t, "info", "Tests failed before deploy, sent back to the developers")
+                return
+        else:
+            log(t, "info", "No test command set for this workspace, skipping the deploy test gate")
         remove_worktree(floor, t)
         with git_lock(floor["id"]):
             if floor["github"] and t["pr_url"]:

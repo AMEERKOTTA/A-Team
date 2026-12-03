@@ -150,6 +150,8 @@ def init():
             _conn.execute("ALTER TABLE tickets ADD COLUMN result TEXT")
         if "report_cfg" not in cols:   # JSON report settings of this floor (output_dir, work_dir, preflight...)
             _conn.execute("ALTER TABLE floors ADD COLUMN report_cfg TEXT")
+        if "test_cmd" not in cols:     # optional command run in the worktree before deploy merges
+            _conn.execute("ALTER TABLE floors ADD COLUMN test_cmd TEXT")
     old = kv_get("plan_limits")                 # older versions kept one global plan-limit record
     if old and not kv_get("plan_limits:main"):
         kv_set("plan_limits:main", old)

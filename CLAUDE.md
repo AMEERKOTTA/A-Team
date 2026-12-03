@@ -45,8 +45,9 @@ Runtime data, which is gitignored and never committed: `team.db*`, `floors/` (wo
   per-floor `git_lock(floor_id)` around worktree, merge and rebase operations.
 - **Review**: `git diff main...HEAD`. APPROVED → `awaiting_deploy`, otherwise back to `todo` with
   feedback (at most `MAX_ATTEMPTS`). Limits: `CLAUDE_TIMEOUT`, `MAX_TICKET_TOKENS`.
-- **Deploy**: `gh pr merge --squash --delete-branch` + pull (or a local merge), then the workspace's
-  optional `deploy_cmd`.
+- **Deploy**: the workspace's optional `test_cmd` runs in the worktree first (non-zero exit → back to
+  `todo`, nothing merged; unset → no gate), then `gh pr merge --squash --delete-branch` + pull (or a
+  local merge), then the workspace's optional `deploy_cmd`.
 - **Self-update**: deploying to the workspace whose GitHub matches this repo's origin pulls into
   the running app and restarts it (`os.execv`) if any `.py` changed. The UI reloads when
   `app_version` changes.
@@ -77,7 +78,6 @@ Runtime data, which is gitignored and never committed: `team.db*`, `floors/` (wo
   (`Origin`/`Host`) check in `do_POST`.
 - **Attachments**: `.docx`/`.xlsx`/`.pptx` can't be read by Claude's Read tool. Extract their text at
   upload with `zipfile` + `xml.etree` into a `<name>.txt` sidecar.
-- Run the test suite as a gate before Deploy, not only in the reviewer's head.
 - The folder lives in OneDrive: "Permission denied" on `.git/worktrees` pruning is harmless, but
   moving it to e.g. `C:\dev\a-team` is better.
 

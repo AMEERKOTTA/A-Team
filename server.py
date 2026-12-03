@@ -368,6 +368,8 @@ class Handler(BaseHTTPRequestHandler):
             case ["api", "floors", fid, "settings"]:
                 if "deploy_cmd" in d:
                     store.ex("UPDATE floors SET deploy_cmd=? WHERE id=?", ((d["deploy_cmd"] or "").strip() or None, int(fid)))
+                if "test_cmd" in d:         # "" = no test gate before deploy
+                    store.ex("UPDATE floors SET test_cmd=? WHERE id=?", ((d["test_cmd"] or "").strip() or None, int(fid)))
                 if "gh_account" in d:
                     store.ex("UPDATE floors SET gh_account=? WHERE id=?", (d["gh_account"] or None, int(fid)))
                 if "claude_account" in d:   # "" = follow the default account

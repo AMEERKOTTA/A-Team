@@ -921,6 +921,7 @@ function renderSettings() {
         </select>` : ''}
         ${f.state !== 'ready' ? `<span class="pill ${f.state === 'error' ? 'bad' : 'warn'}">${esc(f.state)}</span>` : ''}</div>
       <div class="mono faint" style="margin-top:4px">${esc(f.path)}</div>
+      <div class="deploy"><input class="input" id="tc-${f.id}" placeholder="Optional test command run before deploy merges, e.g. python -m unittest discover -s tests" value="${esc(f.test_cmd || '')}"></div>
       <div class="deploy"><input class="input" id="dc-${f.id}" placeholder="Optional deploy command after merge, e.g. npm run deploy" value="${esc(f.deploy_cmd || '')}">
         <button class="btn sm" data-savedc="${f.id}">Save</button></div>
       <details class="report-cfg" style="margin-top:8px"><summary class="small">📊 Report settings ${f.report_cfg ? '<span class="pill ok">on</span>' : '<span class="pill">off</span>'}</summary>
@@ -933,7 +934,7 @@ function renderSettings() {
     .then(() => { s.blur(); toast('Workspace agents will use this Claude account'); refresh(); }));
   $$('[data-flacct]').forEach(s => s.onchange = () => api(`/api/floors/${s.dataset.flacct}/settings`, { gh_account: s.value })
     .then(() => { s.blur(); toast('Workspace will now use @' + s.value); refresh(); }));
-  $$('[data-savedc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.savedc}/settings`, { deploy_cmd: $('#dc-' + b.dataset.savedc).value }).then(() => toast('Saved')));
+  $$('[data-savedc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.savedc}/settings`, { deploy_cmd: $('#dc-' + b.dataset.savedc).value, test_cmd: $('#tc-' + b.dataset.savedc).value }).then(() => toast('Saved')));
   $$('[data-saverc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.saverc}/settings`, { report_cfg: $('#rc-' + b.dataset.saverc).value }).then(() => { toast('Report settings saved'); refresh(); }));
   $$('[data-rmfloor]').forEach(b => b.onclick = () => confirm('Remove this workspace, its agents and tickets from A Team? (The repo folder on disk is kept.)') && api(`/api/floors/${b.dataset.rmfloor}/remove`, {}).then(refresh));
 }
