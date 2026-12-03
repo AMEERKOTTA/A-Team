@@ -162,7 +162,7 @@ def init():
             enabled        INTEGER NOT NULL DEFAULT 1,
             overrides_json TEXT,                 -- JSON settings that override the defaults
             UNIQUE (floor_id, kind, name))""")
-    old =kv_get("plan_limits")                 # older versions kept one global plan-limit record
+    old = kv_get("plan_limits")                 # older versions kept one global plan-limit record
     if old and not kv_get("plan_limits:main"):
         kv_set("plan_limits:main", old)
     if not kv_get("seeded"):           # only ever seed a brand-new database
