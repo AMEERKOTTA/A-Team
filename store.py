@@ -9,6 +9,7 @@ Tables:
   logs     what you see in the live log
   kv       small key/value settings (e.g. latest plan-limit info)
   daily_drops  the daily suggestions, with their date and status (tried / skipped)
+  floor_extras skills / connectors enabled per floor (created by a migration in init())
 """
 
 import json
@@ -152,7 +153,16 @@ def init():
             _conn.execute("ALTER TABLE tickets ADD COLUMN platform_issue TEXT")
         if "report_cfg" not in cols:   # JSON report settings of this floor (output_dir, work_dir, preflight...)
             _conn.execute("ALTER TABLE floors ADD COLUMN report_cfg TEXT")
-    old = kv_get("plan_limits")                 # older versions kept one global plan-limit record
+        # skills / connectors turned on for a floor, with optional per-floor settings
+        _conn.execute("""CREATE TABLE IF NOT EXISTS floor_extras (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            floor_id       INTEGER NOT NULL,
+            kind           TEXT NOT NULL CHECK (kind IN ('skill', 'connector')),
+            name           TEXT NOT NULL,
+            enabled        INTEGER NOT NULL DEFAULT 1,
+            overrides_json TEXT,                 -- JSON settings that override the defaults
+            UNIQUE (floor_id, kind, name))""")
+    old =kv_get("plan_limits")                 # older versions kept one global plan-limit record
     if old and not kv_get("plan_limits:main"):
         kv_set("plan_limits:main", old)
     if not kv_get("seeded"):           # only ever seed a brand-new database
