@@ -178,6 +178,65 @@ def add_claude_account(label):
     return slug
 
 
+# ----------------------------------------------------------------------------
+# Floor extras: connectors (MCP servers) and skills turned on for a floor.
+# Built into files in your home dir (connector configs can hold tokens), in a
+# folder named after their content, so agents running at once never clash.
+# ----------------------------------------------------------------------------
+EXTRAS_DIR = Path.home() / ".a-team" / "floor-extras"
+READ_ONLY_ROLES = {"reviewer", "ask"}   # these only get connectors marked read-only
+
+
+def _extra_name(name, allowed=r"A-Za-z0-9_-"):
+    return re.sub(rf"[^{allowed}]+", "-", (name or "").strip()).strip("-")[:60]
+
+
+def claude_extras(floor_id, role):
+    """CLI args + extra allowed tools for the floor's enabled connectors and skills.
+    Returns (args, tools, connectors, skills)."""
+    rows = store.q("SELECT * FROM floor_extras WHERE floor_id=? AND enabled=1 ORDER BY id", (floor_id,))
+    servers, skills = {}, {}
+    for r in rows:
+        try:
+            cfg = json.loads(r["config"] or "{}")
+        except json.JSONDecodeError:
+            continue
+        if r["kind"] == "mcp":
+            name = _extra_name(r["name"])
+            if name and isinstance(cfg, dict) and (role not in READ_ONLY_ROLES or r["read_only"]):
+                servers[name] = cfg
+        elif r["kind"] == "skill":
+            name = _extra_name((r["name"] or "").lower(), "a-z0-9-")
+            if name and isinstance(cfg, dict) and (cfg.get("content") or cfg.get("path")):
+                skills[name] = cfg
+    args, tools = [], []
+    base = EXTRAS_DIR / f"floor-{floor_id}"
+    if servers:
+        body = json.dumps({"mcpServers": servers}, indent=2, sort_keys=True)
+        path = base / f"mcp-{hashlib.sha1(body.encode()).hexdigest()[:12]}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+        args += ["--mcp-config", str(path), "--strict-mcp-config"]
+        tools += [f"mcp__{n}" for n in servers]
+    if skills:
+        spec = json.dumps(skills, sort_keys=True)
+        plugin = base / f"skills-{hashlib.sha1(spec.encode()).hexdigest()[:12]}"
+        (plugin / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+        (plugin / ".claude-plugin" / "plugin.json").write_text(
+            json.dumps({"name": f"floor-{floor_id}-skills", "version": "1.0.0",
+                        "description": "Skills enabled for this A Team workspace"}), encoding="utf-8")
+        for name, cfg in skills.items():
+            dest = plugin / "skills" / name
+            if cfg.get("path") and Path(cfg["path"]).is_dir():
+                shutil.copytree(cfg["path"], dest, dirs_exist_ok=True)
+            else:
+                dest.mkdir(parents=True, exist_ok=True)
+                (dest / "SKILL.md").write_text(cfg.get("content") or "", encoding="utf-8")
+        args += ["--plugin-dir", str(plugin)]
+        tools.append("Skill")
+    return args, tools, list(servers), list(skills)
+
+
 def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None, timeout=CLAUDE_TIMEOUT,
                tools=None, add_dirs=(), disallowed=None):
     """role: overrides the agent's role (e.g. 'ask' = read-only).
@@ -187,8 +246,11 @@ def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None, ti
     tools / add_dirs / disallowed: override the role's allowed tools, add folders, forbid tools (report tasks)."""
     role = role or agent["role"]
     tools = tools or TOOLS[role]
+    extra_args, extra_tools, connectors, skills = claude_extras(ticket["floor_id"], role)
+    tools = ",".join([tools] + extra_tools)
     args = ["claude", "-p", "--output-format", "stream-json", "--verbose",
             "--permission-mode", "default" if role == "ask" else "acceptEdits", "--allowedTools", tools]
+    args += extra_args
     if disallowed:
         args += ["--disallowedTools", disallowed]
     if agent.get("model"):
@@ -201,6 +263,9 @@ def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None, ti
     log(ticket, "cmd", f"$ claude -p <prompt> --model {agent.get('model') or 'default'} "
                        f"--allowedTools {tools}" + (" --resume <session>" if resume else "")
                        + f"   (Claude account: {acct})", agent["id"])
+    if connectors or skills:
+        log(ticket, "info", f"Connectors: {', '.join(connectors) or 'none'} · "
+                            f"Skills: {', '.join(skills) or 'none'}", agent["id"])
     agent = dict(agent, role=role)
     meta = meta if meta is not None else {}
     meta["account"] = acct

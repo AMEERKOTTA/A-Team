@@ -101,6 +101,16 @@ CREATE TABLE IF NOT EXISTS daily_drops (    -- the daily suggestions, kept so yo
     updated   REAL,
     UNIQUE (floor_id, day, text)
 );
+CREATE TABLE IF NOT EXISTS floor_extras (   -- connectors (MCP servers) and skills a floor's agents can use
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    floor_id  INTEGER NOT NULL,
+    kind      TEXT NOT NULL,                -- mcp | skill
+    name      TEXT NOT NULL,
+    config    TEXT,                         -- mcp: JSON server config; skill: JSON {"content": SKILL.md} or {"path": folder}
+    read_only INTEGER NOT NULL DEFAULT 0,   -- 1 = safe for read-only roles (reviewer, ask)
+    enabled   INTEGER NOT NULL DEFAULT 1,
+    created   REAL
+);
 """
 
 
