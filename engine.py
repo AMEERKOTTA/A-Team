@@ -1300,6 +1300,14 @@ def self_floor():
     return next((f for f in store.q("SELECT * FROM floors") if is_self_floor(f)), None)
 
 
+def require_self_floor():
+    """A Team's own workspace, for filing tickets about A Team itself. ValueError (HTTP 400) if it isn't added."""
+    own = self_floor()
+    if own is None:
+        raise ValueError("Add the A-Team repo as a workspace to file this.")
+    return own
+
+
 def self_update(floor=None, t=None):
     """Returns a short status message. t (a ticket) only decides where the log lines go."""
     floor = floor or self_floor() or {}
