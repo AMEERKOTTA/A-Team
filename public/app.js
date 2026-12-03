@@ -101,7 +101,7 @@ $('#add-floor-side').onclick = () => { go('settings'); setTimeout(() => $('#add-
 function pickFloor(id) {
   floorId = id; localStorage.setItem('floor', id);
   lastLogId = 0; logFloor = null;
-  if (!['overview', 'board', 'timeline'].includes(view)) go('overview'); else refresh();
+  if (!['overview', 'board', 'timeline', 'connectors'].includes(view)) go('overview'); else refresh();
 }
 
 // ---------- polling ----------
@@ -201,9 +201,9 @@ $('#top-meters').onclick = e => {
 
 function renderTopbar() {
   const f = S.floors.find(x => x.id === floorId);
-  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `R&D · ${f.name}` : 'R&D', team: 'Team', usage: 'Usage', connectors: 'Connectors', overview: f ? `Overview · ${f.name}` : 'Overview', settings: 'Settings' };
+  const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `R&D · ${f.name}` : 'R&D', team: 'Team', usage: 'Usage', connectors: f ? `Connectors · ${f.name}` : 'Connectors',overview: f ? `Overview · ${f.name}` : 'Overview', settings: 'Settings' };
   $('#page-title').textContent = titles[view];
-  $('#page-eyebrow').textContent = f && ['overview', 'board', 'timeline', 'ask'].includes(view) ? 'Workspace' : 'A Team';
+  $('#page-eyebrow').textContent = f && ['overview', 'board', 'timeline', 'ask', 'connectors'].includes(view) ? 'Workspace' : 'A Team';
   let sub = '';
   if (view === 'overview' && isOwnFloor(f)) sub = `News &amp; tips for improving A Team itself. "Try it" asks R&amp;D in ${esc(f.name)}`;
   else if (['overview', 'board'].includes(view) && f) {
@@ -214,7 +214,7 @@ function renderTopbar() {
   else if (view === 'ask') sub = 'Questions are answered read-only: no branches, no PRs';
   else if (view === 'team') sub = 'Who is in each workspace and what they are doing right now';
   else if (view === 'usage') sub = 'Tokens, cost and plan limits across the whole team';
-  else if (view === 'connectors') sub = 'MCP connectors each workspace\'s Claude account can reach. Test them before agents rely on them';
+  else if (view === 'connectors') sub = 'Skills and MCP connectors of this workspace. Test them before agents rely on them';
   else if (view === 'settings') sub ='Accounts, workspaces and appearance';
   setHTML($('#page-sub'), sub);
   setHTML($('#top-meters'), topMeters(S.plan,(S.claude_accounts || []).find(a => a.id === S.floor_claude)));
@@ -943,18 +943,22 @@ function renderSettings() {
 // ---------- CONNECTORS ----------
 // "Test connectors" results: floor id -> 'running' | {connectors: [{name, target, ok, status}]}
 const connTests = {};
+// Only the workspace picked in the sidebar is shown (T-132), with its skills and connectors.
 function renderConnectors() {
   const CA = S.claude_accounts || [];
-  setHTML($('#conn-floors'), S.floors.map(f => {
-    const acct = CA.find(a => a.id === f.claude_account) || CA.find(a => a.default);
-    return `<div class="floor-row"><div>
+  const f = S.floors.find(x => x.id === floorId);
+  if (!f) return setHTML($('#conn-floors'), '<div class="empty">Pick a workspace in the sidebar</div>');
+  const acct = CA.find(a => a.id === f.claude_account) || CA.find(a => a.default);
+  const extras = S.extras || [];
+  setHTML($('#conn-floors'), `<div class="floor-row"><div style="flex:1">
       <div style="display:flex;gap:8px;align-items:center"><b>${esc(f.name)}</b>
         <span class="pill">✳ ${esc(acct?.label || 'Main')}</span></div>
       <div style="margin-top:8px"><button class="btn sm" data-testconn="${f.id}" ${connTests[f.id] === 'running' ? 'disabled' : ''}>
         ${connTests[f.id] === 'running' ? 'Testing connectors…' : '🔌 Test connectors'}</button>
         ${connRows(connTests[f.id])}</div>
-    </div></div>`;
-  }).join('') || '<div class="empty">No workspaces</div>');
+    </div></div>
+    ${extrasSection('connector', 'Connectors', extras.filter(x => x.kind === 'connector'))}
+    ${extrasSection('skill', 'Skills', extras.filter(x => x.kind === 'skill'))}`);
   $$('[data-testconn]').forEach(b => b.onclick = () => {
     const id = b.dataset.testconn;
     connTests[id] = 'running'; refresh();
@@ -962,6 +966,31 @@ function renderConnectors() {
       .then(r => { connTests[id] = r; }, () => { delete connTests[id]; })
       .finally(refresh);
   });
+  $$('[data-addextra]').forEach(b => b.onclick = () => {
+    const kind = b.dataset.addextra, inp = $('#extra-new-' + kind);
+    api(`/api/floors/${f.id}/extras`, { kind, name: inp.value })
+      .then(() => { inp.value = ''; inp.blur(); toast(`Added to ${f.name}`); refresh(); });
+  });
+  $$('[data-xtoggle]').forEach(c => c.onchange = () => { c.blur(); api(`/api/extras/${c.dataset.xtoggle}/update`, { enabled: c.checked }).then(refresh); });
+  $$('[data-xsave]').forEach(b => b.onclick = () => api(`/api/extras/${b.dataset.xsave}/update`, { overrides_json: $('#xo-' + b.dataset.xsave).value })
+    .then(() => { toast('Saved'); refresh(); }));
+  $$('[data-xrm]').forEach(b => b.onclick = () => confirm(`Remove this from ${f.name}?`) && api(`/api/extras/${b.dataset.xrm}/remove`, {}).then(refresh));
+}
+function extrasSection(kind, title, rows) {
+  return `<div class="floor-row"><div style="flex:1">
+    <b>${title}</b>
+    ${rows.map(x => `<div style="margin-top:8px">
+      <div style="display:flex;gap:8px;align-items:center">
+        <label><input type="checkbox" data-xtoggle="${x.id}" ${x.enabled ? 'checked' : ''}> <b>${esc(x.name)}</b></label>
+        <button class="btn sm danger" data-xrm="${x.id}">Remove</button></div>
+      <details style="margin-top:4px"><summary class="faint small">Settings (JSON)</summary>
+        <textarea class="input mono" id="xo-${x.id}" rows="4" spellcheck="false">${esc(x.overrides_json || '')}</textarea>
+        <button class="btn sm" data-xsave="${x.id}" style="margin-top:6px">Save</button></details>
+    </div>`).join('') || `<div class="faint small" style="margin-top:6px">No ${title.toLowerCase()} in this workspace yet.</div>`}
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <input class="input" id="extra-new-${kind}" placeholder="${kind === 'skill' ? 'Skill name, e.g. pdf' : 'Connector name, e.g. slack'}">
+      <button class="btn sm" data-addextra="${kind}">Add</button></div>
+  </div></div>`;
 }
 function connRows(t) {
   if (!t || t === 'running') return '';

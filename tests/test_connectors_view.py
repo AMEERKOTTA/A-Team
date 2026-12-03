@@ -25,6 +25,17 @@ class ConnectorsViewTest(unittest.TestCase):
         connectors = re.search(r'function renderConnectors\(\)(.*?)\n}\n', js, re.S).group(1)
         self.assertIn('data-testconn', connectors)
 
+    def test_only_selected_workspace_with_its_extras(self):
+        """T-132: the view shows the sidebar's workspace only, with add / update / remove."""
+        js = read('app.js')
+        connectors = re.search(r'function renderConnectors\(\)(.*?)\n}\n', js, re.S).group(1)
+        self.assertNotIn('S.floors.map', connectors)
+        self.assertIn('x.id === floorId', connectors)
+        for hook in ('data-addextra', 'data-xtoggle', 'data-xsave', 'data-xrm'):
+            self.assertIn(hook, connectors)
+        pick = re.search(r'function pickFloor\(id\)(.*?)\n}\n', js, re.S).group(1)
+        self.assertIn("'connectors'", pick)   # switching workspace stays on this view
+
 
 if __name__ == '__main__':
     unittest.main()

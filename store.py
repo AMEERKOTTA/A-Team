@@ -260,6 +260,52 @@ def set_daily_drop_status(drop_id, status):
     ex("UPDATE daily_drops SET status=?, updated=? WHERE id=?", (status, time.time(), drop_id))
 
 
+def extras(floor_id):
+    """The skills / connectors of one floor, skills first, then by name."""
+    return q("SELECT * FROM floor_extras WHERE floor_id=? ORDER BY kind DESC, name COLLATE NOCASE", (floor_id,))
+
+
+def _overrides(raw):
+    """'' / None -> None; otherwise it must be a JSON object, stored pretty-printed."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        val = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Settings are not valid JSON: {e}")
+    if not isinstance(val, dict):
+        raise ValueError("Settings must be a JSON object, e.g. {\"key\": \"value\"}")
+    return json.dumps(val, indent=2)
+
+
+def add_extra(floor_id, kind, name, overrides=None):
+    """Turn a skill / connector on for a floor. Returns the new row id."""
+    name = (name or "").strip()
+    if kind not in ("skill", "connector"):
+        raise ValueError("Pick skill or connector")
+    if not name:
+        raise ValueError("Give it a name")
+    if one("SELECT 1 FROM floor_extras WHERE floor_id=? AND kind=? AND name=?", (floor_id, kind, name)):
+        raise ValueError(f"This workspace already has the {kind} {name}")
+    return ex("INSERT INTO floor_extras (floor_id, kind, name, overrides_json) VALUES (?,?,?,?)",
+              (floor_id, kind, name, _overrides(overrides)))
+
+
+def update_extra(extra_id, enabled=None, overrides=...):
+    """Change enabled and/or the JSON settings of one skill / connector (only what is given)."""
+    if not one("SELECT 1 FROM floor_extras WHERE id=?", (extra_id,)):
+        raise ValueError("Skill / connector not found")
+    if enabled is not None:
+        ex("UPDATE floor_extras SET enabled=? WHERE id=?", (1 if enabled else 0, extra_id))
+    if overrides is not ...:
+        ex("UPDATE floor_extras SET overrides_json=? WHERE id=?", (_overrides(overrides), extra_id))
+
+
+def remove_extra(extra_id):
+    ex("DELETE FROM floor_extras WHERE id=?", (extra_id,))
+
+
 def daily_drop_stats(floor_id=None):
     """Per-day counts of new / tried / skipped, newest first -> how much you've caught up over time."""
     where, args = ("WHERE floor_id=?", (floor_id,)) if floor_id is not None else ("", ())
