@@ -128,12 +128,16 @@ def state(floor_id):
         f["reserved_list"] = engine.floor_reserved(f)
     for t in tickets:
         t["deploy_plan"] = json.loads(t["deploy_plan"]) if t.get("deploy_plan") else None
+    batches = store.q("SELECT * FROM batches WHERE floor_id=? AND status!='released' ORDER BY id", (floor_id,))
+    for b in batches:
+        b.update(engine.release_info(b["id"]))
     own = self_floor()
     return {
         "self_floor_id": own["id"] if own else None, "self_floor_name": own["name"] if own else None,
         "now": time.time(),
         "app_version": store.kv_get("app_version"),   # changes when A Team updates itself
         "floors": floors, "agents": agents, "tickets": tickets, "logs": logs, "messages": messages,
+        "batches": batches,
         "extras": store.extras(floor_id),   # skills / connectors of the selected floor only
         "claude":claude_account(), "claude_accounts": claude_accounts(), "github": github_account(),
         "floor_claude": engine.floor_claude(floor_id) if floor_id else engine.default_claude(),
@@ -318,6 +322,9 @@ class Handler(BaseHTTPRequestHandler):
                     store.ex("DELETE FROM tickets WHERE id=?", (tid,))
                     raise
                 store.update_ticket(tid, text=text, status=status)
+                if d.get("batch") and kind in ("task", "plan") and status == "todo":   # "📦 Release together"
+                    bid = store.open_release(int(d["floor_id"]))
+                    store.update_ticket(tid, batch_id=bid, branch=store.release_branch(bid) if kind == "task" else None)
                 if kind == "ask":
                     store.ex("INSERT INTO messages (ticket_id, who, text, ts) VALUES (?,?,?,?)", (tid, "you", text, now))
                 store.log({"id": tid, "floor_id": int(d["floor_id"])}, "me",
@@ -357,6 +364,11 @@ class Handler(BaseHTTPRequestHandler):
             case ["api", "tickets", "deploy_all"]:         # ship every approved ticket, one after another
                 ids = [int(i) for i in d.get("ids", [])]
                 threading.Thread(target=engine.deploy_all, args=(ids,), daemon=True).start()
+            case ["api", "batches", bid, "release"]:        # ship a whole release: one PR, one merge, one deploy
+                info = engine.release_info(int(bid))
+                if not info["ready"]:
+                    raise ValueError(f"Not ready: {info['approved']} of {info['total']} tickets approved")
+                threading.Thread(target=engine.release, args=(int(bid),), daemon=True).start()
             case ["api", "tickets", tid, "deploy"]:
                 threading.Thread(target=engine.deploy, args=(int(tid),), daemon=True).start()
             case ["api", "tickets", tid, "shipped"]:        # hand deploy: "✓ Mark shipped" (the only way to done)
@@ -375,6 +387,7 @@ class Handler(BaseHTTPRequestHandler):
             case ["api", "tickets", tid, "open"]:           # open a file a report delivered (or its folder)
                 engine.open_delivered(int(tid), int(d.get("index", 0)), bool(d.get("folder")))
             case ["api", "tickets", tid, "delete"]:
+                engine.drop_release_ticket(int(tid))   # a release ticket's commits come off the shared branch first
                 store.ex("DELETE FROM tickets WHERE id=? AND status IN ('backlog','todo','failed','done','answered','delivered','blocked')", (int(tid),))
                 store.ex("DELETE FROM messages WHERE ticket_id=? AND ticket_id NOT IN (SELECT id FROM tickets)", (int(tid),))
             case ["api", "platform_check"]:                 # "this sounds like an A Team ticket" hint

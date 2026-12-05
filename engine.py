@@ -338,6 +338,8 @@ def _record_run(ticket, agent, result, model, started, other, acct):
 # Git worktrees: every ticket gets its own folder + branch
 # ----------------------------------------------------------------------------
 def worktree_path(ticket):
+    if ticket.get("batch_id"):   # a release's tickets share one worktree (they run one after another)
+        return WORKTREES / f"floor-{ticket['floor_id']}" / f"R-{ticket['batch_id']}"
     return WORKTREES / f"floor-{ticket['floor_id']}" / f"T-{ticket['id']}"
 
 
@@ -578,6 +580,10 @@ def dev_job(agent, ticket):
         update_ticket(ticket["id"], attempts=ticket["attempts"] + 1)
         log(ticket, "info", f"{agent['name']} picked up T-{ticket['id']}", aid)
         wt = ensure_worktree(floor, ticket, aid)
+        batch = ticket.get("batch_id")
+        if batch and not ticket.get("base_sha"):   # this ticket's own diff starts where the release is now
+            ticket["base_sha"] = sh(["git", "rev-parse", "HEAD"], wt, show=False)
+            update_ticket(ticket["id"], base_sha=ticket["base_sha"])
 
         feedback = ticket["feedback"]
         if feedback and feedback.startswith(CONFLICT_PREFIX):
@@ -599,6 +605,8 @@ def dev_job(agent, ticket):
         prompt = project_notes(floor["path"]) + (f"You are {agent['name']}, a developer on a small AI team.\n"
                   f"Complete this ticket in the current repository.\n\n"
                   f"TICKET T-{ticket['id']}:\n{ticket['text']}\n")
+        if batch:
+            prompt += release_note(ticket)
         if conflicted:
             prompt += f"\n{feedback}\n"
         elif feedback:
@@ -661,7 +669,7 @@ def dev_job(agent, ticket):
         if floor["github"]:
             push = ["git", "push", "-u"] + (["--force-with-lease"] if rebased else []) + ["origin", ticket["branch"]]
             sh(push, wt, ticket, aid, account=floor["gh_account"])
-            if not pr_url:
+            if not pr_url and not batch:   # a release gets ONE PR, when you release it
                 pr_url = sh(["gh", "pr", "create", "--base", floor["main_branch"], "--head", ticket["branch"],
                              "--title", f"T-{ticket['id']}: {ticket['text'][:70]}",
                              "--body", f"{ticket['text'].split(ATTACH_MARK)[0]}\n\n{summary}\n\n_Made by {agent['name']} (A Team)_"],
@@ -820,11 +828,16 @@ def review_job(agent, ticket):
             return
         log(ticket, "info", f"{agent['name']} is reviewing T-{ticket['id']}", aid)
         wt = ensure_worktree(floor, ticket, aid)
-        conflict = rebase_on_main(floor, ticket, wt, aid)
-        if conflict:
-            send_back_conflict(ticket, conflict, aid)
-            return
-        diff = sh(["git", "diff", f"{ticket_base(floor)}...HEAD"], wt, ticket, aid)
+        batch = ticket.get("batch_id")
+        if batch:   # release: no rebase now (the whole release rebases once, when you release it)
+            diff = sh(["git", "diff", ticket["base_sha"], "HEAD"] if ticket.get("base_sha")
+                      else ["git", "diff", f"{ticket_base(floor)}...HEAD"], wt, ticket, aid)
+        else:
+            conflict = rebase_on_main(floor, ticket, wt, aid)
+            if conflict:
+                send_back_conflict(ticket, conflict, aid)
+                return
+            diff = sh(["git", "diff", f"{ticket_base(floor)}...HEAD"], wt, ticket, aid)
         if send_back_reserved(ticket, diff, aid, floor=floor):
             return
         passed, tests = run_test_suite(wt)
@@ -858,7 +871,12 @@ def review_job(agent, ticket):
         save_platform(ticket, verdict + "\n" + verdict_platform_lines(verdict))
 
         approved, feedback = parse_verdict(verdict)
-        if approved:
+        if approved and batch:
+            update_ticket(ticket["id"], status="batched")
+            r = release_info(batch)
+            log(ticket, "me", f"T-{ticket['id']} approved ({r['approved']} of {r['total']} in R-{batch})."
+                + (" The release is ready: press 🚀 Release." if r["ready"] else " Waiting for the rest of the release."), aid)
+        elif approved:
             update_ticket(ticket["id"], status="awaiting_deploy")
             log(ticket, "me", f"T-{ticket['id']} approved. Waiting for you to press Deploy.", aid)
         elif ticket["attempts"] < MAX_ATTEMPTS:
@@ -1181,7 +1199,7 @@ def plan_job(agent, ticket):
             raise StepError(f"The plan had {len(tasks)} task(s); expected 3-7")
         note = attachment_note(ticket["text"])   # each planned task still sees the request's files
         kinds = [task_kind(t, floor["path"]) for t in tasks]
-        ids = store.add_tasks(ticket["floor_id"], [t + note for t in tasks], kinds)
+        ids = store.add_tasks(ticket["floor_id"], [t + note for t in tasks], kinds, batch_id=ticket.get("batch_id"))
         update_ticket(ticket["id"], status="done")
         log(ticket, "ok", f"Planned T-{ticket['id']} into " + ", ".join(
             f"T-{i}" + (" (manual)" if k == "manual" else "") for i, k in zip(ids, kinds)), aid)
@@ -1745,6 +1763,153 @@ def deploy_all(ticket_ids):
     plan = json.dumps(hand_deploy_plan(floor, files, sha, sorted(merged)))
     for tid in merged:
         store.ex("UPDATE tickets SET deploy_plan=? WHERE id=?", (plan, tid))
+
+
+# ----------------------------------------------------------------------------
+# Releases: several tickets that ship together. They run one after another on ONE
+# shared branch (agent/release-<id>), each reviewed on its own diff, and wait as
+# 'batched'. When all are approved you press Release once: one rebase, one test run,
+# one PR + merge, one deploy (or one list of hand-deploy steps).
+# ----------------------------------------------------------------------------
+def release_tasks(batch_id):
+    return store.q("SELECT * FROM tickets WHERE batch_id=? AND kind='task' AND status!='backlog' ORDER BY id",
+                   (batch_id,))
+
+
+def release_info(batch_id):
+    """{'total', 'approved', 'ready'}: ready = every task of the release is approved and none is mid-release."""
+    ts = release_tasks(batch_id)
+    approved = sum(1 for t in ts if t["status"] == "batched")
+    return {"total": len(ts), "approved": approved, "ready": bool(ts) and approved == len(ts)}
+
+
+def release_note(ticket):
+    """What the dev of a release ticket needs to know: earlier tickets' work is already on this branch."""
+    before = store.q("SELECT id, text FROM tickets WHERE batch_id=? AND kind='task' AND id<? ORDER BY id",
+                     (ticket["batch_id"], ticket["id"]))
+    note = (f"\nThis ticket is part of release R-{ticket['batch_id']}: several tickets that ship together. "
+            "Build on the code already on this branch and don't undo it.")
+    if before:
+        note += " Already done on this branch:\n" + "".join(
+            f"- T-{b['id']}: {b['text'].split(ATTACH_MARK)[0].splitlines()[0][:100]}\n" for b in before)
+    return note + "\n"
+
+
+def _release_back(ids, status="batched"):
+    for tid in ids:
+        store.ex("UPDATE tickets SET status=?, updated=? WHERE id=? AND status='deploying'", (status, time.time(), tid))
+
+
+def release(batch_id):
+    """Ship a whole release at once. Returns the changed files on a manual floor, else None."""
+    b = store.one("SELECT * FROM batches WHERE id=?", (batch_id,))
+    if not b or b["status"] != "open":
+        raise StepError("This release isn't open")
+    info = release_info(batch_id)
+    if not info["ready"]:
+        raise StepError(f"R-{batch_id} isn't ready: {info['approved']} of {info['total']} tickets approved")
+    ts = release_tasks(batch_id)
+    ids = [t["id"] for t in ts]
+    last = ts[-1]
+    floor = store.one("SELECT * FROM floors WHERE id=?", (b["floor_id"],))
+    mode = deploy_mode(floor)
+    store.ex("UPDATE batches SET status='releasing', updated=? WHERE id=?", (time.time(), batch_id))
+    for tid in ids:
+        update_ticket(tid, status="deploying")
+    log(last, "info", f"Releasing R-{batch_id}: " + ", ".join(f"T-{i}" for i in ids))
+    try:
+        wt = ensure_worktree(floor, last, None)
+        conflict = rebase_on_main(floor, last, wt)
+        if conflict:   # the newest ticket resolves it, against the latest main
+            _release_back([i for i in ids if i != last["id"]])
+            update_ticket(last["id"], base_sha=None)
+            send_back_conflict(last, conflict)
+            return None
+        diff = sh(["git", "diff", f"{ticket_base(floor)}...HEAD"], wt, last, show=False)
+        bad = reserved_paths(diff) or floor_reserved_paths(diff, floor, "\n".join(t["text"] for t in ts))
+        if bad:
+            raise StepError("The release touches reserved paths: " + ", ".join(bad)
+                            + ". Change them by hand or name them in a ticket, then release again.")
+        files = changed_files(wt, floor)
+        passed, tests = run_test_suite(wt)
+        if not passed:
+            _release_back([i for i in ids if i != last["id"]])
+            update_ticket(last["id"], status="todo", base_sha=None,
+                          feedback=f"Tests of the whole release R-{batch_id} failed after rebasing onto main. "
+                                   f"Fix them against the latest main:\n{tests}")
+            log(last, "info", "Release tests failed, sent the newest ticket back to the developers")
+            return None
+        remove_worktree(floor, last)
+        title = f"Release R-{batch_id}: {len(ids)} ticket{'s' if len(ids) != 1 else ''}"
+        body = "\n".join(f"- T-{t['id']}: {t['text'].split(ATTACH_MARK)[0].splitlines()[0][:120]}" for t in ts)
+        pr_url = b["pr_url"]
+        with git_lock(floor["id"]):
+            if floor["github"]:
+                if not pr_url:
+                    pr_url = sh(["gh", "pr", "create", "--base", floor["main_branch"], "--head", last["branch"],
+                                 "--title", title, "--body", body + "\n\n_Released by A Team_"],
+                                floor["path"], last, account=floor["gh_account"]).splitlines()[-1]
+                    store.ex("UPDATE batches SET pr_url=? WHERE id=?", (pr_url, batch_id))
+                    log(last, "ok", f"PR opened: {pr_url}")
+                sh(["gh", "pr", "merge", pr_url, "--squash", "--delete-branch"], floor["path"], last,
+                   account=floor["gh_account"])
+                sh(["git", "pull", "--ff-only"], floor["path"], last, account=floor["gh_account"])
+            else:
+                sh(["git", "merge", "--no-ff", last["branch"], "-m", title], floor["path"], last)
+                sh(["git", "branch", "-D", last["branch"]], floor["path"], last)
+            sha = sh(["git", "rev-parse", "HEAD"], floor["path"], show=False)
+            if mode == "command" and floor["deploy_cmd"]:
+                out = sh(["powershell", "-NoProfile", "-Command", floor["deploy_cmd"]], floor["path"], last)
+                if out:
+                    log(last, "info", out[-800:])
+        store.ex("UPDATE batches SET status='released', updated=? WHERE id=?", (time.time(), batch_id))
+        for tid in ids:
+            store.ex("UPDATE tickets SET pr_url=? WHERE id=?", (pr_url, tid))
+        if mode == "manual":
+            plan = json.dumps(hand_deploy_plan(floor, files, sha, ids))
+            for tid in ids:
+                update_ticket(tid, status="awaiting_hand_deploy", deploy_plan=plan)
+            log(last, "me", f"R-{batch_id} merged into {floor['main_branch']} as one commit. Run the deploy steps "
+                            "on the card once, then press ✓ Mark shipped.")
+            return files
+        now = time.time()
+        for tid in ids:
+            update_ticket(tid, status="done", shipped_at=now)
+        log(last, "ok", f"R-{batch_id} shipped to {floor['main_branch']} ✔ ({len(ids)} tickets)")
+        if is_self_floor(floor):
+            try:
+                self_update(floor, last)
+            except StepError:
+                pass
+        return None
+    except Exception as e:
+        log(last, "err", f"Release R-{batch_id} failed: {e}")
+        _release_back(ids)
+        store.ex("UPDATE batches SET status='open', updated=? WHERE id=? AND status='releasing'", (time.time(), batch_id))
+        return None
+
+
+def drop_release_ticket(ticket_id):
+    """Before deleting a release ticket: take its commits off the shared branch. Only the newest ticket
+    with work on the branch can go (later ones build on it). Raises StepError if it can't."""
+    t = store.one("SELECT * FROM tickets WHERE id=?", (ticket_id,))
+    if not t or not t.get("batch_id") or not t.get("base_sha") or t["status"] not in ("todo", "failed"):
+        return
+    later = store.one("SELECT id FROM tickets WHERE batch_id=? AND id>? AND base_sha IS NOT NULL ORDER BY id LIMIT 1",
+                      (t["batch_id"], t["id"]))
+    if later:
+        raise StepError(f"T-{later['id']} builds on T-{t['id']} in the same release. Delete T-{later['id']} first.")
+    floor = store.one("SELECT * FROM floors WHERE id=?", (t["floor_id"],))
+    wt = worktree_path(t)
+    if wt.exists():
+        sh(["git", "reset", "--hard", t["base_sha"]], wt, t)
+        sh(["git", "clean", "-fd"], wt, show=False)
+        if floor.get("github"):
+            try:
+                sh(["git", "push", "--force", "origin", t["branch"]], wt, t, account=floor.get("gh_account"))
+            except StepError:
+                pass   # the branch may not be on GitHub yet
+    log(t, "info", f"Took T-{t['id']}'s work off the release branch")
 
 
 # ----------------------------------------------------------------------------

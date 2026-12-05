@@ -249,6 +249,7 @@
   <div class="seg mode-seg" id="mode-seg" title="Task: agents change code and open a PR. R&amp;D: an agent just answers. Later: park it in the backlog.">
     <button data-mode="task" class="on">🛠 Task</button><button data-mode="ask">💬 R&amp;D</button><button data-mode="later">🗂 Later</button></div>
   <textarea class="input" id="composer" rows="4" placeholder="What should the team build?"></textarea>
+  <label class="rel-toggle small" id="rel-wrap" title="Tasks sent with this on run one after another on one shared branch. When they're all approved you press Release once: one PR, one merge, one deploy."><input type="checkbox" id="rel-together"> 📦 Release together <span class="faint">(one merge + one deploy when all are done)</span></label>
   <div class="pop-foot"><span class="hint">Ctrl + Enter</span>
     <span><label class="btn attach" id="composer-attach" title="Attach files">📎<input type="file" id="composer-files" multiple hidden></label>
     <button class="btn primary" id="send">Send to team →</button></span></div>

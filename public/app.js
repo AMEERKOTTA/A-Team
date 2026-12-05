@@ -225,7 +225,7 @@ const COLS = [
   { key: 'todo', title: 'Todo', color: 'var(--faint)', has: ['todo'] },
   { key: 'progress', title: 'In progress', color: 'var(--amber)', has: ['in_progress'] },
   { key: 'review', title: 'Review', color: 'var(--accent)', has: ['review', 'reviewing'] },
-  { key: 'deploy', title: 'Awaiting deploy', color: 'var(--green)', has: ['awaiting_deploy', 'deploying', 'awaiting_hand_deploy'] },
+  { key: 'deploy', title: 'Awaiting deploy', color: 'var(--green)', has: ['batched', 'awaiting_deploy', 'deploying', 'awaiting_hand_deploy'] },
   { key: 'done', title: 'Done', color: 'var(--blue)', has: ['done', 'failed', 'delivered', 'blocked'] },
 ];
 
@@ -240,23 +240,31 @@ function ticketCard(t) {
   const agent = S.agents.find(a => a.id === t.agent_id);
   const working = agent?.busy?.ticket === t.id;
   const manual = t.kind === 'manual', report = t.kind === 'report';
-  const label = manual ? (t.status === 'done' ? 'Done by you' : 'Manual · for you to do, not an agent') : {
+  let label = manual ? (t.status === 'done' ? 'Done by you' : 'Manual · for you to do, not an agent') : {
     todo: t.attempts ? '↩ back to dev with notes' : report ? 'Waiting for a free agent' : 'Waiting for a free developer',
     in_progress: report ? 'Making the report' : 'Writing code', review: 'Waiting for a reviewer', reviewing: 'Reviewing',
     awaiting_deploy: 'Approved · waiting for you', deploying: 'Deploying…', done: 'Shipped', failed: 'Failed · see activity log',
     awaiting_hand_deploy: 'Merged · run these', delivered: 'Delivered', blocked: 'Blocked',
   }[t.status];
+  // a release (📦 R-n): its tickets run one after another on one branch and ship together
+  const rel = t.batch_id ? (S.batches || []).find(b => b.id === t.batch_id) : null;
+  const relTasks = t.batch_id ? S.tickets.filter(x => x.batch_id === t.batch_id && x.kind === 'task' && x.status !== 'backlog') : [];
+  const waitFor = t.status === 'todo' && relTasks.find(x => x.id < t.id && x.status !== 'batched');
+  const relLabel = t.status === 'batched' ? (rel?.ready ? `Approved · R-${t.batch_id} is ready to release` : `Approved · waiting for the rest of R-${t.batch_id} (${rel?.approved ?? '?'} of ${rel?.total ?? '?'})`)
+    : waitFor ? `Waits for T-${waitFor.id} (same release)` : null;
+  if (relLabel) label = relLabel;
+  const relLast = rel?.ready && t.status === 'batched' && relTasks.length && relTasks[relTasks.length - 1].id === t.id;
   const link = t.pr_url ? `<a href="${esc(t.pr_url)}" target="_blank">PR #${esc(t.pr_url.split('/').pop())}</a>`
     : t.branch ? `<span class="mono faint">${esc(t.branch)}</span>` : '';
   // tests badge says what the run actually covered: passing tests that reach none of the changed code are amber
   const TB = { passed: ['ok', '✓ tests passed'], uncovered: ['warn', '⚠ tests don\'t cover this'], failed: ['bad', '✗ tests failed'] };
-  const tests = ['review', 'reviewing', 'awaiting_deploy', 'deploying', 'awaiting_hand_deploy'].includes(t.status) && TB[t.tests]
+  const tests = ['review', 'reviewing', 'batched', 'awaiting_deploy', 'deploying', 'awaiting_hand_deploy'].includes(t.status) && TB[t.tests]
     ? `<span class="pill tests ${TB[t.tests][0]}" title="${esc(t.tests_note || '')}">${TB[t.tests][1]}</span>` : '';
   const manualFloor = S.floors.find(f => f.id === t.floor_id)?.deploy_mode === 'manual';
   const kindPill = manual ? '<span class="pill">✋ manual</span>' : report ? '<span class="pill">📊 report</span>' : '';
   const statusPill = t.status === 'delivered' ? '<span class="pill tests ok">✓ Delivered</span>' : t.status === 'blocked' ? '<span class="pill tests bad">⛔ Blocked</span>' : '';
   return `<div class="tcard ${['failed', 'blocked'].includes(t.status) ? 'failed' : ''} ${working ? 'working' : ''}">
-    <div class="tid">T-${t.id} ${kindPill}${statusPill}${t.attempts > 1 ? `<span class="pill warn">attempt ${t.attempts}</span>` : ''}${tests}
+    <div class="tid">T-${t.id} ${t.batch_id ? `<span class="pill rel" title="Release R-${t.batch_id}: ships together with its other tickets, in one merge">📦 R-${t.batch_id}</span>` : ''}${kindPill}${statusPill}${t.attempts > 1 ? `<span class="pill warn">attempt ${t.attempts}</span>` : ''}${tests}
       ${['todo', 'failed', 'done', 'delivered', 'blocked'].includes(t.status) ? `<button class="icon-btn x" title="Remove" data-del="${t.id}">×</button>` : ''}</div>
     <div class="text">${escT(t.text)}</div>
     <div class="meta">
@@ -272,6 +280,8 @@ function ticketCard(t) {
     ${t.status === 'awaiting_deploy' ? `<div class="act"><button class="btn sm" data-preview="${t.id}">👁 Preview</button><button class="btn green sm" data-deploy="${t.id}"
       title="${manualFloor ? 'Merges into main. You deploy it yourself with the steps shown afterwards.' : ''}">${manualFloor ? '🔀 Merge' : '🚀 Deploy'}</button></div>` : ''}
     ${t.status === 'awaiting_hand_deploy' ? handDeploy(t) : ''}
+    ${relLast ? `<div class="act"><button class="btn sm" data-preview="${t.id}" title="The whole release's changes">👁 Preview</button><button class="btn green sm" data-release="${t.batch_id}"
+      title="${manualFloor ? 'One PR, one merge into main for all of them. Then ONE list of deploy steps.' : 'One PR, one merge, one deploy for all of them.'}">${manualFloor ? '🔀 Merge' : '🚀 Release'} R-${t.batch_id} (${relTasks.length})</button></div>` : ''}
     ${['failed', 'blocked'].includes(t.status) ? `<div class="act"><button class="btn sm" data-retry="${t.id}">↻ Retry</button></div>` : ''}
     ${manual && t.status === 'todo' ? `<div class="act"><button class="btn green sm" data-markdone="${t.id}">✓ Mark done</button></div>` : ''}  </div>`;
 }
@@ -445,6 +455,13 @@ function renderBoard() {
     : groups.map(g => `<div class="col" style="--c:${g.color}"><div class="col-head"><span class="dot" style="background:${g.color}"></span>${g.title}<span class="n">${g.ts.length}</span>${deployAll(g)}</div>
         <div class="col-body">${g.ts.map(ticketCard).join('') || '<div class="empty">Nothing here</div>'}</div></div>`).join(''));
   $$('[data-deploy]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = handFloor ? 'Merging…' : 'Deploying…'; await api(`/api/tickets/${b.dataset.deploy}/deploy`, {}); });
+  $$('[data-release]').forEach(b => b.onclick = async () => {
+    const n = S.tickets.filter(x => x.batch_id === +b.dataset.release && x.status === 'batched').length;
+    if (!confirm(handFloor ? `Merge release R-${b.dataset.release} (${n} tickets) into main as ONE PR? You then get one list of deploy steps.`
+      : `Release R-${b.dataset.release}: ${n} tickets in one PR, one merge, one deploy?`)) return;
+    b.disabled = true; b.textContent = handFloor ? 'Merging…' : 'Releasing…';
+    try { await api(`/api/batches/${b.dataset.release}/release`, {}); } catch (e) { b.disabled = false; }
+  });
   const da = $('#deploy-all');
   if (da) da.onclick = async () => {
     if (!confirm(handFloor
@@ -603,12 +620,13 @@ async function send() {
   const box = $('#composer'), text = box.value.trim();
   if ((!text && !$('#composer-files').files.length) || !floorId) return;
   const attachments = await readFiles($('#composer-files'));
-  const r = await api('/api/tickets', { floor_id: floorId, text, attachments, kind: ['ask', 'plan', 'report'].includes(mode) ? mode : 'task', later: mode === 'later' });
+  const together = ['task', 'plan'].includes(mode) && $('#rel-together').checked;
+  const r = await api('/api/tickets', { floor_id: floorId, text, attachments, kind: ['ask', 'plan', 'report'].includes(mode) ? mode : 'task', later: mode === 'later', batch: together });
   box.value = ''; clearPicker($('#composer-files'));
   togglePop(false);
   if (mode === 'ask') { toast('Question sent. An agent is reading the workspace.'); openThread(r.id); return; }
   toast(mode === 'later' ? 'Saved for later' : mode === 'plan' ? 'Plan requested. A dev will split it into tickets.'
-    : mode === 'report' ? 'Report requested. The file will be saved to the report folder.' : 'Ticket created. The team is on it.');
+    : mode === 'report' ? 'Report requested. The file will be saved to the report folder.' : together ? 'Added to the release. It ships with the others in one merge.' : 'Ticket created. The team is on it.');
   const target = mode === 'later' ? 'timeline' : 'board';
   if (view !== target) go(target); else refresh();
 }
@@ -678,6 +696,7 @@ $('#mode-seg [data-mode="ask"]').insertAdjacentHTML('beforebegin', '<button data
 $$('#mode-seg button').forEach(b => b.onclick = () => {
   mode = b.dataset.mode;
   $$('#mode-seg button').forEach(x => x.classList.toggle('on', x === b));
+  $('#rel-wrap').hidden = !['task', 'plan'].includes(mode);
   $('#send').textContent = mode === 'ask' ? 'Ask the team →' : mode === 'later' ? 'Save for later →' : mode === 'plan' ? 'Plan it →' : mode === 'report' ? 'Make the report →' : 'Send to team →';
   renderBoard();
 });
@@ -1129,3 +1148,6 @@ go(view);
 refresh();
 setInterval(refresh, 1500);
 setInterval(loadUsage, 5000);
+// "📦 Release together": new tasks join the workspace's open release (one merge + one deploy at the end)
+$('#rel-together').checked = localStorage.getItem('relTogether') === '1';
+$('#rel-together').onchange = e => localStorage.setItem('relTogether', e.target.checked ? '1' : '');

@@ -61,8 +61,19 @@ CREATE TABLE IF NOT EXISTS tickets (
     attempts  INTEGER NOT NULL DEFAULT 0,
     feedback  TEXT,
     agent_id  INTEGER,                  -- agent currently/last working on it
+    batch_id  INTEGER,                  -- release it ships with (see batches), NULL = on its own
+    base_sha  TEXT,                     -- release tickets: branch HEAD before this ticket's work
     created   REAL,
     updated   REAL
+);
+CREATE TABLE IF NOT EXISTS batches (    -- releases: tickets that ship together in one PR / merge / deploy
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    floor_id INTEGER NOT NULL,
+    branch   TEXT,
+    status   TEXT NOT NULL DEFAULT 'open',   -- open | releasing | released
+    pr_url   TEXT,
+    created  REAL,
+    updated  REAL
 );
 CREATE TABLE IF NOT EXISTS runs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -172,6 +183,13 @@ def init():
             _conn.execute("ALTER TABLE tickets ADD COLUMN deploy_plan TEXT")
         if "tests_note" not in tcols:    # what the test run covered, e.g. "pytest · 0 of 1 changed files covered"
             _conn.execute("ALTER TABLE tickets ADD COLUMN tests_note TEXT")
+        # Releases: tickets that ship together (one branch, one PR, one merge, one deploy).
+        # Their tickets run one after another on the shared branch; approved ones wait as 'batched'.
+        if "batch_id" not in tcols:
+            _conn.execute("ALTER TABLE tickets ADD COLUMN batch_id INTEGER")
+        if "base_sha" not in tcols:      # release tickets: the branch HEAD before this ticket's work (its diff starts here)
+            _conn.execute("ALTER TABLE tickets ADD COLUMN base_sha TEXT")
+        # (the batches table itself is in SCHEMA)
         # skills / connectors turned on for a floor, with optional per-floor settings
         _conn.execute("""CREATE TABLE IF NOT EXISTS floor_extras (
             id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -192,6 +210,8 @@ def init():
     # (awaiting_hand_deploy is left alone: the merge really happened, re-merging would fail)
     ex("UPDATE tickets SET status='todo' WHERE status='in_progress'")
     ex("UPDATE tickets SET status='review' WHERE status='reviewing'")
+    ex("UPDATE tickets SET status='batched' WHERE status='deploying' AND batch_id IS NOT NULL")
+    ex("UPDATE batches SET status='open' WHERE status='releasing'")
     ex("UPDATE tickets SET status='awaiting_deploy' WHERE status='deploying'")
     ex("UPDATE tickets SET status='todo' WHERE status='answering'")
 
@@ -243,11 +263,17 @@ def update_ticket(tid, **fields):
     ex(f"UPDATE tickets SET {sets} WHERE id=?", (*fields.values(), tid))
 
 
+# A release ticket waits until every earlier task in its release is approved ('batched'):
+# they share one branch, so P2 builds on P1's code and two agents never edit it at once.
+RELEASE_WAIT = """ AND NOT EXISTS (SELECT 1 FROM tickets e WHERE t.batch_id IS NOT NULL AND e.batch_id=t.batch_id
+                   AND e.kind='task' AND e.id<t.id AND e.status NOT IN ('batched','backlog'))"""
+
+
 def claim(floor_id, from_status, to_status, agent_id, kind="task"):
     """Atomically take the oldest ticket in `from_status` so two agents never grab the same one."""
     with _lock:
         row = _conn.execute(
-            "SELECT * FROM tickets WHERE floor_id=? AND status=? AND kind=? ORDER BY id LIMIT 1",
+            "SELECT * FROM tickets t WHERE floor_id=? AND status=? AND kind=?" + RELEASE_WAIT + " ORDER BY id LIMIT 1",
             (floor_id, from_status, kind)).fetchone()
         if not row:
             return None
@@ -258,13 +284,34 @@ def claim(floor_id, from_status, to_status, agent_id, kind="task"):
         return t
 
 
-def add_tasks(floor_id, texts, kinds=None):
+def add_tasks(floor_id, texts, kinds=None, batch_id=None):
     """Queue one ticket per text (used by "plan" tickets). kinds: one per text, 'task' or 'manual'
-    (manual = for you to do by hand, never sent to an agent). Returns the new ticket ids."""
+    (manual = for you to do by hand, never sent to an agent). batch_id: put the tasks in that release
+    (manual ones stay out of it). Returns the new ticket ids."""
     now = time.time()
     kinds = kinds or ["task"] * len(texts)
-    return [ex("INSERT INTO tickets (floor_id, text, kind, created, updated) VALUES (?,?,?,?,?)",
-               (floor_id, text, kind, now, now)) for text, kind in zip(texts, kinds)]
+    branch = release_branch(batch_id) if batch_id else None
+    return [ex("INSERT INTO tickets (floor_id, text, kind, batch_id, branch, created, updated) VALUES (?,?,?,?,?,?,?)",
+               (floor_id, text, kind, batch_id if kind == "task" else None, branch if kind == "task" else None, now, now))
+            for text, kind in zip(texts, kinds)]
+
+
+def release_branch(batch_id):
+    return f"agent/release-{batch_id}"
+
+
+def open_release(floor_id):
+    """The floor's open release (new tasks with "Release together" join it), made if there is none."""
+    with _lock:
+        row = _conn.execute("SELECT id FROM batches WHERE floor_id=? AND status='open' ORDER BY id DESC LIMIT 1",
+                            (floor_id,)).fetchone()
+        if row:
+            return row["id"]
+        now = time.time()
+        bid = _conn.execute("INSERT INTO batches (floor_id, status, created, updated) VALUES (?, 'open', ?, ?)",
+                            (floor_id, now, now)).lastrowid
+        _conn.execute("UPDATE batches SET branch=? WHERE id=?", (release_branch(bid), bid))
+        return bid
 
 
 def add_daily_drop(floor_id, day, text):

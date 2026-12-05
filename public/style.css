@@ -230,8 +230,9 @@ body[data-view="ask"] .fab, body[data-view="ask"] .composer-pop { display: none;
 .tcard .meta { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); flex-wrap: wrap; }
 .tcard .meta .who { display: flex; align-items: center; gap: 6px; }
 .tcard .meta .usage { margin-left: auto; color: var(--faint); }
-.tcard .act { margin-top: 10px; display: flex; gap: 6px; }
+.tcard .act { margin-top: 10px; display: flex; gap: 6px; flex-wrap: wrap; }
 .tcard .act .btn { flex: 1; justify-content: center; }
+.tcard .act [data-release] { flex-basis: 100%; white-space: normal; min-width: 0; }
 .tcard .doing { font-size: 11.5px; color: var(--amber); margin-top: 7px; }
 .tcard .fb { font-size: 11.5px; color: var(--muted); margin-top: 7px; border-left: 2px solid var(--border-2); padding-left: 7px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .tcard .fb.blocked { white-space: pre-line; -webkit-line-clamp: 6; user-select: text; }
@@ -450,3 +451,8 @@ table.t .num { text-align: right; font-variant-numeric: tabular-nums; }
 
 @media (max-width: 700px) { .logcard { left: 12px; bottom: 12px; width: calc(100vw - 24px); } }
 @media (max-width: 900px) { .app { grid-template-columns: minmax(0, 1fr); } .sidebar { display: none; } .two { grid-template-columns: 1fr; } .meters { display: none; } }
+
+/* releases: tickets that ship together */
+.pill.rel { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.rel-toggle { display: flex; align-items: center; gap: 6px; margin: 6px 0 2px; cursor: pointer; }
+.rel-toggle[hidden] { display: none; }
