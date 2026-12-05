@@ -356,9 +356,10 @@ class Handler(BaseHTTPRequestHandler):
                 store.ex("UPDATE tickets SET status='todo', attempts=0 WHERE id=? AND status IN ('failed','blocked')", (int(tid),))
             case ["api", "tickets", tid, "promote"]:        # backlog -> todo: the team picks it up
                 store.ex("UPDATE tickets SET status='todo', updated=? WHERE id=? AND status='backlog'", (time.time(), int(tid)))
-            case ["api", "tickets", tid, "mark_done"]:      # a manual task you did yourself
+            case ["api", "tickets", tid, "mark_done"]:      # a manual task you did yourself, or a merge you deployed by hand
                 now = time.time()
-                store.ex("UPDATE tickets SET status='done', updated=?, shipped_at=? WHERE id=? AND kind='manual'", (now, now, int(tid)))
+                store.ex("UPDATE tickets SET status='done', updated=?, shipped_at=? WHERE id=? "
+                         "AND (kind='manual' OR status='awaiting_hand_deploy')", (now, now, int(tid)))
             case ["api", "tickets", tid, "open"]:           # open a file a report delivered (or its folder)
                 engine.open_delivered(int(tid), int(d.get("index", 0)), bool(d.get("folder")))
             case ["api", "tickets", tid, "delete"]:
@@ -397,7 +398,17 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Pick a GitHub repo or a local folder")
             case ["api", "floors", fid, "settings"]:
                 if "deploy_cmd" in d:
-                    store.ex("UPDATE floors SET deploy_cmd=? WHERE id=?", ((d["deploy_cmd"] or "").strip() or None, int(fid)))
+                    cmd = (d["deploy_cmd"] or "").strip() or None
+                    store.ex("UPDATE floors SET deploy_cmd=? WHERE id=?", (cmd, int(fid)))
+                    # saving a command means "run it after the merge"; clearing it goes back to hand-deploy
+                    if cmd:
+                        store.ex("UPDATE floors SET deploy_mode='command' WHERE id=?", (int(fid),))
+                    else:
+                        store.ex("UPDATE floors SET deploy_mode='manual' WHERE id=? AND deploy_mode='command'", (int(fid),))
+                if "deploy_mode" in d:
+                    if d["deploy_mode"] not in engine.DEPLOY_MODES:
+                        raise ValueError("Deploy mode must be manual, command or none")
+                    store.ex("UPDATE floors SET deploy_mode=? WHERE id=?", (d["deploy_mode"], int(fid)))
                 if "gh_account" in d:
                     store.ex("UPDATE floors SET gh_account=? WHERE id=?", (d["gh_account"] or None, int(fid)))
                 if "claude_account" in d:   # "" = follow the default account
@@ -482,6 +493,7 @@ if __name__ == "__main__":
     engine.WORKTREES.mkdir(exist_ok=True)
     store.init()
     engine.seed_report_settings()
+    engine.seed_deploy_modes()
     threading.Thread(target=engine.heartbeat,
                      args=(lambda acct: claude_status(acct).get("loggedIn", False),), daemon=True).start()
     print(f"A Team running on http://localhost:{PORT}")

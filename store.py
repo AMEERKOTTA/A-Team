@@ -33,7 +33,9 @@ CREATE TABLE IF NOT EXISTS floors (
     github      TEXT,                   -- "owner/repo" if connected to GitHub (enables real PRs)
     main_branch TEXT NOT NULL DEFAULT 'main',
     deploy_cmd  TEXT,                   -- optional command run after merge, e.g. "npm run deploy"
-    state       TEXT NOT NULL DEFAULT 'ready',   -- cloning | ready | error
+    deploy_mode TEXT NOT NULL DEFAULT 'manual',  -- manual | command | none (what happens after the merge)
+    deploy_steps TEXT,                  -- JSON list of steps
+    state      TEXT NOT NULL DEFAULT 'ready',   -- cloning | ready | error
     state_msg   TEXT,
     created     REAL
 );
@@ -52,6 +54,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     text      TEXT NOT NULL,
     status    TEXT NOT NULL DEFAULT 'todo',
               -- todo | in_progress | review | reviewing | awaiting_deploy | deploying | done | failed
+              -- (awaiting_hand_deploy = merged, the owner deploys it by hand)
               -- (report tasks end in delivered | blocked)
     branch    TEXT,
     pr_url    TEXT,
@@ -153,6 +156,11 @@ def init():
             _conn.execute("ALTER TABLE tickets ADD COLUMN platform_issue TEXT")
         if "report_cfg" not in cols:   # JSON report settings of this floor (output_dir, work_dir, preflight...)
             _conn.execute("ALTER TABLE floors ADD COLUMN report_cfg TEXT")
+        if "deploy_mode" not in cols:  # manual = A Team merges and stops | command = run deploy_cmd | none = done
+            _conn.execute("ALTER TABLE floors ADD COLUMN deploy_mode TEXT NOT NULL DEFAULT 'manual'")
+            _conn.execute("UPDATE floors SET deploy_mode='command' WHERE deploy_cmd IS NOT NULL")
+        if "deploy_steps" not in cols:  # JSON list of steps
+            _conn.execute("ALTER TABLE floors ADD COLUMN deploy_steps TEXT")
         # skills / connectors turned on for a floor, with optional per-floor settings
         _conn.execute("""CREATE TABLE IF NOT EXISTS floor_extras (
             id             INTEGER PRIMARY KEY AUTOINCREMENT,

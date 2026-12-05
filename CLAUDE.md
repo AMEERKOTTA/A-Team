@@ -45,8 +45,9 @@ Runtime data, which is gitignored and never committed: `team.db*`, `floors/` (wo
   per-floor `git_lock(floor_id)` around worktree, merge and rebase operations.
 - **Review**: `git diff main...HEAD`. APPROVED → `awaiting_deploy`, otherwise back to `todo` with
   feedback (at most `MAX_ATTEMPTS`). Limits: `CLAUDE_TIMEOUT`, `MAX_TICKET_TOKENS`.
-- **Deploy**: `gh pr merge --squash --delete-branch` + pull (or a local merge), then the workspace's
-  optional `deploy_cmd`.
+- **Deploy**: `gh pr merge --squash --delete-branch` + pull (or a local merge), then by the workspace's
+  `deploy_mode`: `command` runs `deploy_cmd`, `none` goes to `done`, `manual` (the default for every
+  workspace except A Team's own) stops at `awaiting_hand_deploy` until the owner marks it deployed.
 - **Self-update**: deploying to the workspace whose GitHub matches this repo's origin pulls into
   the running app and restarts it (`os.execv`) if any `.py` changed. The UI reloads when
   `app_version` changes.
