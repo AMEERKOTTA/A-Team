@@ -1364,6 +1364,7 @@ def deploy(ticket_id):
                 sh(["git", "merge", "--no-ff", t["branch"], "-m", f"Deploy T-{t['id']}: {t['text'][:60]}"],
                    floor["path"], t)
                 sh(["git", "branch", "-d", t["branch"]], floor["path"], t)
+            _work_status.pop(floor["id"], None)   # main moved: re-check the owner's clone now
             mode = deploy_mode(floor)
             if mode == "command" and floor["deploy_cmd"]:
                 out = sh(["powershell", "-NoProfile", "-Command", floor["deploy_cmd"]], floor["path"], t)
@@ -1410,6 +1411,84 @@ def seed_deploy_modes():
         if is_self_floor(f):
             store.ex("UPDATE floors SET deploy_mode='none' WHERE id=?", (f["id"],))
     store.kv_set("deploy_modes_seeded", True)
+
+
+# ----------------------------------------------------------------------------
+# The owner's own working clone (work_path). A Team merges in floors/<name>, so every
+# merge leaves that other clone behind; the card warns before the next commit forks off an old main.
+# ----------------------------------------------------------------------------
+WORK_STATUS_TTL = 60          # seconds between checks (each one does a git fetch)
+_work_status = {}             # floor_id -> {"checked": ts, "path": ..., "dirty": n, "behind": n, "error": ...}
+_work_checking = set()
+
+
+def set_work_path(floor_id, raw):
+    """Validate and save the owner's working clone of a floor ("" clears it)."""
+    raw = (raw or "").strip().strip('"')
+    path = None
+    if raw:
+        p = Path(raw).expanduser()
+        if not (p / ".git").exists():
+            raise ValueError(f"{raw} is not a git clone (no .git in it)")
+        floor = store.one("SELECT path FROM floors WHERE id=?", (floor_id,))
+        if floor and p.resolve() == Path(floor["path"]).resolve():
+            raise ValueError("That is A Team's own clone of this workspace. Pick the clone you work in.")
+        path = str(p)
+    store.ex("UPDATE floors SET work_path=? WHERE id=?", (path, floor_id))
+    _work_status.pop(floor_id, None)
+
+
+def check_work_clone(floor):
+    """Uncommitted changes and commits behind origin/<main> in the floor's work_path."""
+    path, main = floor.get("work_path"), floor.get("main_branch") or "main"
+    res = {"checked": time.time(), "path": path, "dirty": 0, "behind": 0, "error": None}
+    if not path:
+        return res
+    try:
+        status = sh(["git", "status", "--porcelain"], path, show=False)
+        res["dirty"] = len([l for l in status.splitlines() if l.strip()])
+        try:
+            sh(["git", "fetch", "origin", main], path, show=False, account=floor.get("gh_account"))
+        except StepError as e:   # offline / no origin: compare with what we last fetched
+            res["error"] = str(e)[:200]
+        res["behind"] = int(sh(["git", "rev-list", "--count", f"HEAD..origin/{main}"], path, show=False) or 0)
+    except (StepError, OSError, ValueError) as e:
+        res["error"] = str(e)[:200]
+    return res
+
+
+def work_clone_warnings(res):
+    """Plain-language warnings for the card; [] = nothing to say."""
+    if not res or not res.get("path"):
+        return []
+    out = []
+    if res.get("dirty"):
+        out.append(f"Your clone {res['path']} has {res['dirty']} uncommitted change(s).")
+    if res.get("behind"):
+        out.append(f"Your clone {res['path']} is {res['behind']} commit(s) behind origin. Pull before you commit.")
+    return out
+
+
+def work_clone_status(floor):
+    """Cached status of the floor's work_path; refreshed in the background so the poll never waits on git."""
+    if not floor or not floor.get("work_path"):
+        return None
+    fid = floor["id"]
+    cached = _work_status.get(fid)
+    if cached and cached.get("path") != floor["work_path"]:
+        cached = None
+    if (not cached or time.time() - cached["checked"] > WORK_STATUS_TTL) and fid not in _work_checking:
+        _work_checking.add(fid)
+
+        def run():
+            try:
+                _work_status[fid] = check_work_clone(floor)
+            finally:
+                _work_checking.discard(fid)
+        threading.Thread(target=run, daemon=True).start()
+    if not cached:
+        return None
+    return dict(cached, warnings=work_clone_warnings(cached))
 
 
 def deploy_all(ticket_ids):

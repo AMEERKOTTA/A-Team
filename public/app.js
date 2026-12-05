@@ -251,7 +251,11 @@ function ticketCard(t) {
   const tests = ['review', 'reviewing', 'awaiting_deploy', 'deploying'].includes(t.status) && t.tests
     ? `<span class="pill tests ${t.tests === 'passed' ? 'ok' : 'bad'}">${t.tests === 'passed' ? '✓ tests passed' : '✗ tests failed'}</span>` : '';
   const kindPill = manual ? '<span class="pill">✋ manual</span>' : report ? '<span class="pill">📊 report</span>' : '';
-  const statusPill = t.status === 'delivered' ? '<span class="pill tests ok">✓ Delivered</span>' : t.status === 'blocked' ? '<span class="pill tests bad">⛔ Blocked</span>' : '';
+  // the owner's own clone (work_path) is dirty or behind origin: warn before the next commit forks off an old main
+  const ws = ['awaiting_deploy', 'deploying', 'awaiting_hand_deploy'].includes(t.status)
+    ? (S.floors.find(f => f.id === t.floor_id)?.work_status?.warnings || []) : [];
+  const workWarn = ws.length ? `<div class="fb">⚠ ${ws.map(esc).join('<br>⚠ ')}</div>` : '';
+  const statusPill = t.status === 'delivered' ?'<span class="pill tests ok">✓ Delivered</span>' : t.status === 'blocked' ? '<span class="pill tests bad">⛔ Blocked</span>' : '';
   return `<div class="tcard ${['failed', 'blocked'].includes(t.status) ? 'failed' : ''} ${working ? 'working' : ''}">
     <div class="tid">T-${t.id} ${kindPill}${statusPill}${t.attempts > 1 ? `<span class="pill warn">attempt ${t.attempts}</span>` : ''}${tests}
       ${['todo', 'failed', 'done', 'delivered', 'blocked'].includes(t.status) ? `<button class="icon-btn x" title="Remove" data-del="${t.id}">×</button>` : ''}</div>
@@ -265,6 +269,7 @@ function ticketCard(t) {
     ${t.feedback && ['todo', 'failed', 'blocked'].includes(t.status) ? `<div class="fb ${t.status === 'blocked' ? 'blocked' : ''}">${esc(t.feedback)}</div>` : ''}
     ${t.status === 'delivered' ? deliveredFiles(t) + (t.result ? `<div class="result small">${esc(t.result)}</div>` : '') : ''}
     ${link ? `<div style="margin-top:6px;font-size:12px">${link}</div>` : ''}
+    ${workWarn}
     ${t.status === 'awaiting_deploy' ? `<div class="act"><button class="btn sm" data-preview="${t.id}">👁 Preview</button><button class="btn green sm" data-deploy="${t.id}">🚀 Deploy</button></div>` : ''}
     ${['failed', 'blocked'].includes(t.status) ? `<div class="act"><button class="btn sm" data-retry="${t.id}">↻ Retry</button></div>` : ''}
     ${manual && t.status === 'todo' ? `<div class="act"><button class="btn green sm" data-markdone="${t.id}">✓ Mark done</button></div>` : ''}
@@ -926,6 +931,9 @@ function renderSettings() {
       <div class="mono faint" style="margin-top:4px">${esc(f.path)}</div>
       <div class="deploy"><input class="input" id="dc-${f.id}" placeholder="Optional deploy command after merge, e.g. npm run deploy" value="${esc(f.deploy_cmd || '')}">
         <button class="btn sm" data-savedc="${f.id}">Save</button></div>
+      <div class="deploy"><input class="input" id="wp-${f.id}" placeholder="Your own working clone (optional), e.g. C:\\Users\\you\\dev\\repo" value="${esc(f.work_path || '')}"
+          title="The clone you commit in. A Team warns on the card when it has uncommitted changes or is behind origin.">
+        <button class="btn sm" data-savewp="${f.id}">Save</button></div>
       <details class="report-cfg" style="margin-top:8px"><summary class="small">📊 Report settings ${f.report_cfg ? '<span class="pill ok">on</span>' : '<span class="pill">off</span>'}</summary>
         <div class="faint small" style="margin:6px 0">JSON: output_dir, work_dir, extra_dirs, allowed_tools, preflight {tcp, message}, context_prompt. Kept in A Team, not in the repo. Empty = no report tasks.</div>
         <textarea class="input mono" id="rc-${f.id}" rows="10" spellcheck="false">${esc(f.report_cfg || '')}</textarea>
@@ -937,6 +945,7 @@ function renderSettings() {
   $$('[data-flacct]').forEach(s => s.onchange = () => api(`/api/floors/${s.dataset.flacct}/settings`, { gh_account: s.value })
     .then(() => { s.blur(); toast('Workspace will now use @' + s.value); refresh(); }));
   $$('[data-savedc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.savedc}/settings`, { deploy_cmd: $('#dc-' + b.dataset.savedc).value }).then(() => toast('Saved')));
+  $$('[data-savewp]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.savewp}/settings`, { work_path: $('#wp-' + b.dataset.savewp).value }).then(() => { toast('Working clone saved'); refresh(); }));
   $$('[data-saverc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.saverc}/settings`, { report_cfg: $('#rc-' + b.dataset.saverc).value }).then(() => { toast('Report settings saved'); refresh(); }));
   $$('[data-rmfloor]').forEach(b => b.onclick = () => confirm('Remove this workspace, its agents and tickets from A Team? (The repo folder on disk is kept.)') && api(`/api/floors/${b.dataset.rmfloor}/remove`, {}).then(refresh));
 }

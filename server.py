@@ -122,6 +122,8 @@ def state(floor_id):
     for m in messages:
         m["tasks"] = [t if isinstance(t, dict) else {"text": t} for t in json.loads(m["tasks"] or "[]")]
     own = self_floor()
+    for f in floors:   # only the selected floor's clone is checked (it runs git)
+        f["work_status"] = engine.work_clone_status(f) if f["id"] == floor_id else None
     return {
         "self_floor_id": own["id"] if own else None, "self_floor_name": own["name"] if own else None,
         "now": time.time(),
@@ -409,6 +411,8 @@ class Handler(BaseHTTPRequestHandler):
                     if d["deploy_mode"] not in engine.DEPLOY_MODES:
                         raise ValueError("Deploy mode must be manual, command or none")
                     store.ex("UPDATE floors SET deploy_mode=? WHERE id=?", (d["deploy_mode"], int(fid)))
+                if "work_path" in d:        # the owner's own working clone; "" = none
+                    engine.set_work_path(int(fid), d["work_path"])
                 if "gh_account" in d:
                     store.ex("UPDATE floors SET gh_account=? WHERE id=?", (d["gh_account"] or None, int(fid)))
                 if "claude_account" in d:   # "" = follow the default account

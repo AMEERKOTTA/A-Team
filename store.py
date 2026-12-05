@@ -161,6 +161,8 @@ def init():
             _conn.execute("UPDATE floors SET deploy_mode='command' WHERE deploy_cmd IS NOT NULL")
         if "deploy_steps" not in cols:  # JSON list of steps
             _conn.execute("ALTER TABLE floors ADD COLUMN deploy_steps TEXT")
+        if "work_path" not in cols:     # the owner's own working clone (not floors/...), kept in sync after merges
+            _conn.execute("ALTER TABLE floors ADD COLUMN work_path TEXT")
         # skills / connectors turned on for a floor, with optional per-floor settings
         _conn.execute("""CREATE TABLE IF NOT EXISTS floor_extras (
             id             INTEGER PRIMARY KEY AUTOINCREMENT,
