@@ -4,6 +4,7 @@ team.db-*
 floors/
 worktrees/
 shots/
+logs/
 __pycache__/
 *.pyc
 attachments/

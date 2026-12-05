@@ -14,7 +14,9 @@ Files:
 import json
 import mimetypes
 import re
+import os
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -509,6 +511,19 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+class ExclusiveServer(ThreadingHTTPServer):
+    """Owns the port alone. The stock server sets SO_REUSEADDR, which on Windows lets a SECOND
+    A Team bind the same port and run its own heartbeat beside the first (two copies grabbing
+    the same tickets). On Windows: exclusive use; elsewhere reuse is only for TIME_WAIT, so keep it."""
+    allow_reuse_address = os.name != "nt"
+    daemon_threads = True
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 if __name__ == "__main__":
     import sys
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")   # Windows console defaults to cp1252
@@ -518,16 +533,17 @@ if __name__ == "__main__":
     engine.seed_report_settings()
     engine.seed_deploy_modes()
     engine.seed_deploy_settings()
-    threading.Thread(target=engine.heartbeat,
-                     args=(lambda acct: claude_status(acct).get("loggedIn", False),), daemon=True).start()
-    print(f"A Team running on http://localhost:{PORT}")
-    store.kv_set("app_version", engine.app_version())
     for attempt in range(20):   # after a self-restart the old process may still hold the port briefly
         try:
-            httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+            httpd = ExclusiveServer(("127.0.0.1", PORT), Handler)
             break
         except OSError:
             time.sleep(0.5)
     else:
-        raise SystemExit(f"Port {PORT} is busy")
+        raise SystemExit(f"Port {PORT} is busy")   # another A Team is running: never start a second heartbeat
+    # only the copy that owns the port hands out work, so two copies can never grab the same tickets
+    threading.Thread(target=engine.heartbeat,
+                     args=(lambda acct: claude_status(acct).get("loggedIn", False),), daemon=True).start()
+    print(f"A Team running on http://localhost:{PORT}")
+    store.kv_set("app_version", engine.app_version())
     httpd.serve_forever()

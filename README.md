@@ -38,6 +38,25 @@ python server.py
 
 Open http://localhost:8000, then go to **Settings → Add a floor**.
 
+### Keep it running (Windows)
+
+`keepalive.py` starts A Team and starts it again within about 20 seconds if it stops: after a crash,
+when it updates itself, or when it stops answering. A scheduled task runs it at sign-in, with no window:
+
+```powershell
+$dir = (Get-Location).Path
+$pyw = (Get-Command pythonw).Source
+Register-ScheduledTask -TaskName 'A Team' -Force `
+  -Action (New-ScheduledTaskAction -Execute $pyw -Argument "`"$dir\keepalive.py`"" -WorkingDirectory $dir) `
+  -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME) `
+  -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)
+Start-ScheduledTask -TaskName 'A Team'
+```
+
+Logs: `logs/server.log` (A Team's output) and `logs/keepalive.log` (starts and restarts).
+To stop A Team: `Stop-ScheduledTask -TaskName 'A Team'`, then end the `pythonw` and `python server.py` processes.
+Only one A Team can run at a time: a second `server.py` sees port 8000 taken and exits.
+
 ## How it's built
 
 | File | What it does |
