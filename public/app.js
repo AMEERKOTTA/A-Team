@@ -160,7 +160,7 @@ function renderSidebar() {
   $('#nav-working').hidden = !working; $('#nav-working').textContent = working + ' working';
   const asking = S.tickets.filter(t => t.kind === 'ask' && t.status !== 'answered').length;
   $('#nav-ask').hidden = !asking; $('#nav-ask').textContent = asking + ' thinking';
-  const waiting = S.tickets.filter(t => t.status === 'awaiting_deploy').length;
+  const waiting = S.tickets.filter(t => ['awaiting_deploy', 'awaiting_hand_deploy'].includes(t.status)).length;
   $('#nav-deploy').hidden = !waiting; $('#nav-deploy').textContent = waiting + ' to deploy';
 }
 $('#acct-claude').onclick = $('#acct-github').onclick = () => go('settings');
@@ -243,13 +243,16 @@ function ticketCard(t) {
   const label = manual ? (t.status === 'done' ? 'Done by you' : 'Manual · for you to do, not an agent') : {
     todo: t.attempts ? '↩ back to dev with notes' : report ? 'Waiting for a free agent' : 'Waiting for a free developer',
     in_progress: report ? 'Making the report' : 'Writing code', review: 'Waiting for a reviewer', reviewing: 'Reviewing',
-    awaiting_deploy: 'Approved · waiting for you', deploying: 'Deploying…', awaiting_hand_deploy: 'Merged · deploy it by hand', done: 'Shipped', failed: 'Failed · see activity log',
-    delivered: 'Delivered', blocked: 'Blocked',
+    awaiting_deploy: 'Approved · waiting for you', deploying: 'Deploying…', done: 'Shipped', failed: 'Failed · see activity log',
+    awaiting_hand_deploy: 'Merged · run these', delivered: 'Delivered', blocked: 'Blocked',
   }[t.status];
   const link = t.pr_url ? `<a href="${esc(t.pr_url)}" target="_blank">PR #${esc(t.pr_url.split('/').pop())}</a>`
     : t.branch ? `<span class="mono faint">${esc(t.branch)}</span>` : '';
-  const tests = ['review', 'reviewing', 'awaiting_deploy', 'deploying'].includes(t.status) && t.tests
-    ? `<span class="pill tests ${t.tests === 'passed' ? 'ok' : 'bad'}">${t.tests === 'passed' ? '✓ tests passed' : '✗ tests failed'}</span>` : '';
+  // tests badge says what the run actually covered: passing tests that reach none of the changed code are amber
+  const TB = { passed: ['ok', '✓ tests passed'], uncovered: ['warn', '⚠ tests don\'t cover this'], failed: ['bad', '✗ tests failed'] };
+  const tests = ['review', 'reviewing', 'awaiting_deploy', 'deploying', 'awaiting_hand_deploy'].includes(t.status) && TB[t.tests]
+    ? `<span class="pill tests ${TB[t.tests][0]}" title="${esc(t.tests_note || '')}">${TB[t.tests][1]}</span>` : '';
+  const manualFloor = S.floors.find(f => f.id === t.floor_id)?.deploy_mode === 'manual';
   const kindPill = manual ? '<span class="pill">✋ manual</span>' : report ? '<span class="pill">📊 report</span>' : '';
   const statusPill = t.status === 'delivered' ? '<span class="pill tests ok">✓ Delivered</span>' : t.status === 'blocked' ? '<span class="pill tests bad">⛔ Blocked</span>' : '';
   return `<div class="tcard ${['failed', 'blocked'].includes(t.status) ? 'failed' : ''} ${working ? 'working' : ''}">
@@ -265,10 +268,33 @@ function ticketCard(t) {
     ${t.feedback && ['todo', 'failed', 'blocked'].includes(t.status) ? `<div class="fb ${t.status === 'blocked' ? 'blocked' : ''}">${esc(t.feedback)}</div>` : ''}
     ${t.status === 'delivered' ? deliveredFiles(t) + (t.result ? `<div class="result small">${esc(t.result)}</div>` : '') : ''}
     ${link ? `<div style="margin-top:6px;font-size:12px">${link}</div>` : ''}
-    ${t.status === 'awaiting_deploy' ? `<div class="act"><button class="btn sm" data-preview="${t.id}">👁 Preview</button><button class="btn green sm" data-deploy="${t.id}">🚀 Deploy</button></div>` : ''}
+    ${t.tests_note && tests ? `<div class="faint small" style="margin-top:4px">${esc(t.tests_note)}</div>` : ''}
+    ${t.status === 'awaiting_deploy' ? `<div class="act"><button class="btn sm" data-preview="${t.id}">👁 Preview</button><button class="btn green sm" data-deploy="${t.id}"
+      title="${manualFloor ? 'Merges into main. You deploy it yourself with the steps shown afterwards.' : ''}">${manualFloor ? '🔀 Merge' : '🚀 Deploy'}</button></div>` : ''}
+    ${t.status === 'awaiting_hand_deploy' ? handDeploy(t) : ''}
     ${['failed', 'blocked'].includes(t.status) ? `<div class="act"><button class="btn sm" data-retry="${t.id}">↻ Retry</button></div>` : ''}
-    ${manual && t.status === 'todo' ? `<div class="act"><button class="btn green sm" data-markdone="${t.id}">✓ Mark done</button></div>` : ''}
-    ${t.status === 'awaiting_hand_deploy' ? `<div class="act"><button class="btn green sm" data-markdone="${t.id}">✓ Mark deployed</button></div>` : ''}
+    ${manual && t.status === 'todo' ? `<div class="act"><button class="btn green sm" data-markdone="${t.id}">✓ Mark done</button></div>` : ''}  </div>`;
+}
+
+// A merged ticket on a hand-deployed workspace: the commands to run, in order, and "Mark shipped".
+// A "Merge all" batch shows its one combined list on the first card only.
+function handDeploy(t) {
+  const p = t.deploy_plan || { steps: [], dirs: [], warnings: [], batch: [t.id] };
+  const batch = (p.batch || [t.id]).filter(id => S.tickets.some(x => x.id === id && x.status === 'awaiting_hand_deploy'));
+  const lead = Math.min(...(batch.length ? batch : [t.id]));
+  if (lead !== t.id) return `<div class="hand small faint">Merged · deploy steps are on T-${lead} (shipped together)</div>`;
+  const dirs = (p.dirs || []).map(d => `<span class="pill">${esc(d)}</span>`).join('');
+  return `<div class="hand">
+    ${batch.length > 1 ? `<div class="small" style="margin-bottom:4px">Run once for ${batch.map(id => 'T-' + id).join(', ')}</div>` : ''}
+    ${dirs ? `<div class="dirs">${dirs}<span class="faint small">${p.files || 0} file${p.files === 1 ? '' : 's'}</span></div>` : ''}
+    ${(p.warnings || []).map(w => `<div class="hwarn">⚠ ${esc(w)}</div>`).join('')}
+    ${p.steps?.length ? `<ol class="steps">${p.steps.map((s, i) => `<li><span class="sname">${esc(s.name)}</span>
+        <div class="cmdline"><code>${esc(s.cmd)}</code><button class="icon-btn" title="Copy" data-copy="${t.id}:${i}">⧉</button></div></li>`).join('')}</ol>`
+      : '<div class="faint small">No deploy steps set for this workspace (Settings → Deploy).</div>'}
+    ${t.feedback && t.feedback.startsWith("Didn't ship") ? `<div class="fb">${esc(t.feedback)}</div>` : ''}
+    <div class="act"><button class="btn green sm" data-shipped="${t.id}">✓ Mark shipped</button>
+      <button class="btn sm" data-notshipped="${t.id}">✗ Didn't ship</button>
+      <button class="btn sm" data-recheck="${t.id}" title="Check your working clone again">↻</button></div>
   </div>`;
 }
 
@@ -314,7 +340,7 @@ function renderProject(f) {
   const agents = S.agents.filter(a => a.floor_id === f.id);
   setHTML($('#drops-stats'), [
     ['Shipped', done.length, `${count('failed')} failed`],
-    ['In flight', count('todo', 'in_progress', 'review', 'reviewing'), `${count('awaiting_deploy', 'deploying')} awaiting deploy`],
+    ['In flight', count('todo', 'in_progress', 'review', 'reviewing'), `${count('awaiting_deploy', 'deploying', 'awaiting_hand_deploy')} awaiting deploy`],
     ['Agents', agents.length, `${agents.filter(a => a.busy).length} working now`],
     ['Later', count('backlog'), 'ideas parked'],
   ].map(([k, v, s]) => `<div class="card stat"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join(''));
@@ -406,8 +432,9 @@ function renderBoard() {
   const total = groups.reduce((n, g) => n + g.ts.length, 0);
   // several approved tickets: ship them all with one click (deployed one after another)
   const ready = S.tickets.filter(t => t.kind !== 'ask' && t.status === 'awaiting_deploy').map(t => t.id);
+  const handFloor = S.floors.find(f => f.id === floorId)?.deploy_mode === 'manual';   // A Team merges, you deploy
   const deployAll = g => g.key === 'deploy' && ready.length > 1
-    ? `<button class="btn green sm" id="deploy-all" style="margin-left:8px">🚀 Deploy all (${ready.length})</button>` : '';
+    ? `<button class="btn green sm" id="deploy-all" style="margin-left:8px">${handFloor ? '🔀 Merge all' : '🚀 Deploy all'} (${ready.length})</button>` : '';
   $('#board-total').textContent = `${total} ticket${total === 1 ? '' : 's'} on the board today`;
   $$('#board-layout [data-board]').forEach(b => b.classList.toggle('on', b.dataset.board === boardLayout));
   $('#board').className = 'board ' + boardLayout;
@@ -417,13 +444,28 @@ function renderBoard() {
         <div class="lbody">${g.ts.map(ticketCard).join('')}</div></div>`).join('') || '<div class="empty">Nothing on the board yet. Add a ticket with the button below.</div>')
     : groups.map(g => `<div class="col" style="--c:${g.color}"><div class="col-head"><span class="dot" style="background:${g.color}"></span>${g.title}<span class="n">${g.ts.length}</span>${deployAll(g)}</div>
         <div class="col-body">${g.ts.map(ticketCard).join('') || '<div class="empty">Nothing here</div>'}</div></div>`).join(''));
-  $$('[data-deploy]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = 'Deploying…'; await api(`/api/tickets/${b.dataset.deploy}/deploy`, {}); });
+  $$('[data-deploy]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = handFloor ? 'Merging…' : 'Deploying…'; await api(`/api/tickets/${b.dataset.deploy}/deploy`, {}); });
   const da = $('#deploy-all');
   if (da) da.onclick = async () => {
-    if (!confirm(`Deploy all ${ready.length} approved tickets? They ship one after another.`)) return;
-    da.disabled = true; da.textContent = 'Deploying…';
-    await api('/api/tickets/deploy_all', { ids: ready }); toast(`Deploying ${ready.length} tickets`);
+    if (!confirm(handFloor
+      ? `Merge all ${ready.length} approved tickets into main? You then get ONE list of deploy steps for all of them.`
+      : `Deploy all ${ready.length} approved tickets? They ship one after another.`)) return;
+    da.disabled = true; da.textContent = handFloor ? 'Merging…' : 'Deploying…';
+    await api('/api/tickets/deploy_all', { ids: ready }); toast(`${handFloor ? 'Merging' : 'Deploying'} ${ready.length} tickets`);
   };
+  // hand deploy
+  $$('[data-copy]').forEach(b => b.onclick = () => {
+    const [id, i] = b.dataset.copy.split(':').map(Number);
+    const cmd = S.tickets.find(t => t.id === id)?.deploy_plan?.steps?.[i]?.cmd || '';
+    navigator.clipboard.writeText(cmd).then(() => toast('Copied'), () => toast('Copy failed'));
+  });
+  $$('[data-shipped]').forEach(b => b.onclick = () => confirm('Did you run the steps and is it live? This marks it shipped.')
+    && api(`/api/tickets/${b.dataset.shipped}/shipped`, {}).then(r => { toast(`Shipped ${(r.ids || []).map(i => 'T-' + i).join(', ')}`); refresh(); }));
+  $$('[data-notshipped]').forEach(b => b.onclick = () => {
+    const note = prompt("What happened? (e.g. deploy.sh rolled back)");
+    if (note !== null) api(`/api/tickets/${b.dataset.notshipped}/not_shipped`, { note }).then(refresh);
+  });
+  $$('[data-recheck]').forEach(b => b.onclick = () => { b.disabled = true; api(`/api/tickets/${b.dataset.recheck}/recheck`, {}).then(() => { toast('Checked your clone'); refresh(); }); });
   $$('[data-preview]').forEach(b => b.onclick = () => openPreview(+b.dataset.preview));
   $$('[data-retry]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.retry}/retry`, {}).then(refresh));
   $$('[data-markdone]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.markdone}/mark_done`, {}).then(refresh));
@@ -924,8 +966,21 @@ function renderSettings() {
         </select>` : ''}
         ${f.state !== 'ready' ? `<span class="pill ${f.state === 'error' ? 'bad' : 'warn'}">${esc(f.state)}</span>` : ''}</div>
       <div class="mono faint" style="margin-top:4px">${esc(f.path)}</div>
-      <div class="deploy"><input class="input" id="dc-${f.id}" placeholder="Optional deploy command after merge, e.g. npm run deploy" value="${esc(f.deploy_cmd || '')}">
-        <button class="btn sm" data-savedc="${f.id}">Save</button></div>
+      <div class="deploy" style="align-items:center">
+        <select class="input" data-dmode="${f.id}" title="What happens after A Team merges" style="width:auto">
+          ${[['manual', '✋ Hand deploy: A Team merges, I deploy'], ['command', '▶ Run a command after merge'], ['none', '✓ Merge is the deploy']]
+            .map(([v, l]) => `<option value="${v}" ${f.deploy_mode === v ? 'selected' : ''}>${l}</option>`).join('')}
+        </select>
+        ${f.deploy_mode === 'command' ? `<input class="input" id="dc-${f.id}" placeholder="Deploy command after merge, e.g. npm run deploy" value="${esc(f.deploy_cmd || '')}">
+        <button class="btn sm" data-savedc="${f.id}">Save</button>` : ''}</div>
+      ${f.deploy_mode === 'manual' ? `<details class="report-cfg" style="margin-top:8px"><summary class="small">🚢 Hand deploy steps ${f.deploy_steps ? '<span class="pill ok">set</span>' : '<span class="pill">not set</span>'}</summary>
+        <div class="faint small" style="margin:6px 0">Your working clone (the pull step uses it, and the card warns if it has uncommitted changes or local commits):</div>
+        <input class="input mono" id="wp-${f.id}" placeholder="e.g. C:\\Users\\you\\dev\\${esc(f.name)}" value="${esc(f.work_path || '')}">
+        <div class="faint small" style="margin:6px 0">Steps, JSON: [{"name", "cmd", "when"}]. <code>when</code> = a path prefix (e.g. "sql/"): the step only shows if the change touched it. You can use {work_path} {repo} {branch} {sha}.</div>
+        <textarea class="input mono" id="ds-${f.id}" rows="8" spellcheck="false">${esc(f.deploy_steps || '')}</textarea>
+        <div class="faint small" style="margin:6px 0">Agents may not change (comma-separated; a ticket that names one may). Empty = nothing reserved:</div>
+        <input class="input mono" id="rs-${f.id}" value="${esc((f.reserved_list || []).join(', '))}">
+        <button class="btn sm" data-saveds="${f.id}" style="margin-top:6px">Save deploy settings</button></details>` : ''}
       <details class="report-cfg" style="margin-top:8px"><summary class="small">📊 Report settings ${f.report_cfg ? '<span class="pill ok">on</span>' : '<span class="pill">off</span>'}</summary>
         <div class="faint small" style="margin:6px 0">JSON: output_dir, work_dir, extra_dirs, allowed_tools, preflight {tcp, message}, context_prompt. Kept in A Team, not in the repo. Empty = no report tasks.</div>
         <textarea class="input mono" id="rc-${f.id}" rows="10" spellcheck="false">${esc(f.report_cfg || '')}</textarea>
@@ -937,6 +992,13 @@ function renderSettings() {
   $$('[data-flacct]').forEach(s => s.onchange = () => api(`/api/floors/${s.dataset.flacct}/settings`, { gh_account: s.value })
     .then(() => { s.blur(); toast('Workspace will now use @' + s.value); refresh(); }));
   $$('[data-savedc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.savedc}/settings`, { deploy_cmd: $('#dc-' + b.dataset.savedc).value }).then(() => toast('Saved')));
+  $$('[data-dmode]').forEach(s => s.onchange = () => api(`/api/floors/${s.dataset.dmode}/settings`, { deploy_mode: s.value })
+    .then(() => { s.blur(); toast('Deploy mode saved'); refresh(); }));
+  $$('[data-saveds]').forEach(b => b.onclick = () => {
+    const id = b.dataset.saveds;
+    api(`/api/floors/${id}/settings`, { work_path: $('#wp-' + id).value, deploy_steps: $('#ds-' + id).value, reserved: $('#rs-' + id).value })
+      .then(() => { toast('Deploy settings saved'); refresh(); });
+  });
   $$('[data-saverc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.saverc}/settings`, { report_cfg: $('#rc-' + b.dataset.saverc).value }).then(() => { toast('Report settings saved'); refresh(); }));
   $$('[data-rmfloor]').forEach(b => b.onclick = () => confirm('Remove this workspace, its agents and tickets from A Team? (The repo folder on disk is kept.)') && api(`/api/floors/${b.dataset.rmfloor}/remove`, {}).then(refresh));
 }

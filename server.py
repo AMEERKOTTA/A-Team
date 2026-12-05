@@ -121,6 +121,11 @@ def state(floor_id):
         WHERE m.ticket_id IN (SELECT id FROM tickets WHERE floor_id=? AND kind='ask') ORDER BY m.id""", (floor_id,))
     for m in messages:
         m["tasks"] = [t if isinstance(t, dict) else {"text": t} for t in json.loads(m["tasks"] or "[]")]
+    for f in floors:   # what the Settings panel shows (the effective values, not just what's stored)
+        f["deploy_mode"] = engine.deploy_mode(f)
+        f["reserved_list"] = engine.floor_reserved(f)
+    for t in tickets:
+        t["deploy_plan"] = json.loads(t["deploy_plan"]) if t.get("deploy_plan") else None
     own = self_floor()
     return {
         "self_floor_id": own["id"] if own else None, "self_floor_name": own["name"] if own else None,
@@ -352,14 +357,19 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=engine.deploy_all, args=(ids,), daemon=True).start()
             case ["api", "tickets", tid, "deploy"]:
                 threading.Thread(target=engine.deploy, args=(int(tid),), daemon=True).start()
+            case ["api", "tickets", tid, "shipped"]:        # hand deploy: "✓ Mark shipped" (the only way to done)
+                return {"ids": engine.mark_shipped(int(tid), True)}
+            case ["api", "tickets", tid, "not_shipped"]:    # hand deploy: "✗ Didn't ship" (e.g. deploy.sh rolled back)
+                return {"ids": engine.mark_shipped(int(tid), False, d.get("note") or "")}
+            case ["api", "tickets", tid, "recheck"]:        # re-check your working clone for a hand deploy
+                engine.recheck_plan(int(tid))
             case ["api", "tickets", tid, "retry"]:
                 store.ex("UPDATE tickets SET status='todo', attempts=0 WHERE id=? AND status IN ('failed','blocked')", (int(tid),))
             case ["api", "tickets", tid, "promote"]:        # backlog -> todo: the team picks it up
                 store.ex("UPDATE tickets SET status='todo', updated=? WHERE id=? AND status='backlog'", (time.time(), int(tid)))
-            case ["api", "tickets", tid, "mark_done"]:      # a manual task you did yourself, or a merge you deployed by hand
+            case ["api", "tickets", tid, "mark_done"]:      # a manual task you did yourself (hand deploys use /shipped)
                 now = time.time()
-                store.ex("UPDATE tickets SET status='done', updated=?, shipped_at=? WHERE id=? "
-                         "AND (kind='manual' OR status='awaiting_hand_deploy')", (now, now, int(tid)))
+                store.ex("UPDATE tickets SET status='done', updated=?, shipped_at=? WHERE id=? AND kind='manual'", (now, now, int(tid)))
             case ["api", "tickets", tid, "open"]:           # open a file a report delivered (or its folder)
                 engine.open_delivered(int(tid), int(d.get("index", 0)), bool(d.get("folder")))
             case ["api", "tickets", tid, "delete"]:
@@ -409,6 +419,19 @@ class Handler(BaseHTTPRequestHandler):
                     if d["deploy_mode"] not in engine.DEPLOY_MODES:
                         raise ValueError("Deploy mode must be manual, command or none")
                     store.ex("UPDATE floors SET deploy_mode=? WHERE id=?", (d["deploy_mode"], int(fid)))
+                if "deploy_steps" in d:     # JSON [{"name", "cmd", "when"?}]; "" = none
+                    steps = engine.parse_deploy_steps(d["deploy_steps"])
+                    store.ex("UPDATE floors SET deploy_steps=? WHERE id=?",
+                             (json.dumps(steps, indent=2) if steps else None, int(fid)))
+                if "work_path" in d:        # your own working clone of the repo
+                    wp = (d["work_path"] or "").strip().strip('"')
+                    if wp and not (Path(wp) / ".git").exists():
+                        raise ValueError(f"No git repo found at {wp}")
+                    store.ex("UPDATE floors SET work_path=? WHERE id=?", (wp or None, int(fid)))
+                if "reserved" in d:         # "sql/, ops/, .env" ; "" = nothing reserved ; null = the default
+                    raw = d["reserved"]
+                    val = None if raw is None else json.dumps([r.strip() for r in str(raw).split(",") if r.strip()])
+                    store.ex("UPDATE floors SET reserved=? WHERE id=?", (val, int(fid)))
                 if "gh_account" in d:
                     store.ex("UPDATE floors SET gh_account=? WHERE id=?", (d["gh_account"] or None, int(fid)))
                 if "claude_account" in d:   # "" = follow the default account
@@ -494,6 +517,7 @@ if __name__ == "__main__":
     store.init()
     engine.seed_report_settings()
     engine.seed_deploy_modes()
+    engine.seed_deploy_settings()
     threading.Thread(target=engine.heartbeat,
                      args=(lambda acct: claude_status(acct).get("loggedIn", False),), daemon=True).start()
     print(f"A Team running on http://localhost:{PORT}")

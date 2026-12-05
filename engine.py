@@ -375,16 +375,11 @@ def run_test_suite(wt):
     """Run the repo's tests (npm test, pytest or unittest, whichever is present).
     Returns (passed, summary): summary is the pass line, or the failing output."""
     wt = Path(wt)
-    pkg = wt / "package.json"
     try:
-        if pkg.exists() and (json.loads(pkg.read_text(encoding="utf-8")).get("scripts") or {}).get("test"):
-            cmd = [shutil.which("npm") or "npm", "test", "--silent"]
-        elif (any(wt.glob("test*/**/*.py")) or any(wt.glob("**/test_*.py"))) and \
-                subprocess.run([sys.executable, "-c", "import pytest"], capture_output=True).returncode == 0:
-            cmd = [sys.executable, "-m", "pytest", "-q"]
-        elif (wt / "tests").is_dir():
-            cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests"]
-        else:
+        cmd = {"npm test": [shutil.which("npm") or "npm", "test", "--silent"],
+               "pytest": [sys.executable, "-m", "pytest", "-q"],
+               "unittest": [sys.executable, "-m", "unittest", "discover", "-s", "tests"]}.get(test_runner(wt))
+        if not cmd or (cmd[2] == "unittest" and not (wt / "tests").is_dir()):
             return True, "No test suite found."
         p = subprocess.run(cmd, cwd=wt, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=600)
@@ -396,6 +391,74 @@ def run_test_suite(wt):
     if p.returncode == 0:
         return True, "PASSED: " + (out.splitlines()[-1] if out else "all tests passed")
     return False, f"FAILED (exit {p.returncode}):\n{out[-4000:]}"
+
+
+def test_runner(wt):
+    """Which suite run_test_suite would run: 'npm test', 'pytest', 'unittest' or None."""
+    wt = Path(wt)
+    pkg = wt / "package.json"
+    try:
+        if pkg.exists() and (json.loads(pkg.read_text(encoding="utf-8")).get("scripts") or {}).get("test"):
+            return "npm test"
+    except (ValueError, OSError):
+        pass
+    if any(wt.glob("test*/**/*.py")) or any(wt.glob("**/test_*.py")):
+        return "pytest" if subprocess.run([sys.executable, "-c", "import pytest"],
+                                          capture_output=True).returncode == 0 else "unittest"
+    return "unittest" if (wt / "tests").is_dir() else None
+
+
+# Changed files that tests can't "cover" anyway (docs, data, images...) don't count either way.
+NON_CODE = (".md", ".txt", ".rst", ".csv", ".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".lock",
+            ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".gitignore", ".gitattributes")
+TEST_NAME = re.compile(r"(^|/)(tests?/|test_[^/]*$|[^/]*_test\.\w+$|[^/]*\.(test|spec)\.\w+$)")
+
+
+def _test_texts(wt):
+    """The source of every tracked test file in the worktree (lower-cased), to see what they reference."""
+    out = []
+    p = subprocess.run(["git", "ls-files"], cwd=wt, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    for rel in p.stdout.splitlines():
+        if TEST_NAME.search(rel) and rel.endswith((".py", ".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx")):
+            try:
+                out.append((Path(wt) / rel).read_text(encoding="utf-8", errors="replace").lower())
+            except OSError:
+                pass
+    return out
+
+
+def _reached(f, texts):
+    """Does any test file reference changed file f? Python: its module (app.dsr) or an import of its
+    name (import dsr / from app import dsr). Anything else (JS, HTML, SQL...): its file name."""
+    p = PurePosixPath(f.lower())
+    if p.suffix == ".py":
+        module, stem = ".".join(p.with_suffix("").parts), re.escape(p.stem)
+        pat = re.compile(rf"{re.escape(module)}\b|\bimport\s+[\w., ]*\b{stem}\b|\bfrom\s+{stem}\b")
+        return any(pat.search(t) for t in texts)
+    return any(p.name in t for t in texts)
+
+
+def test_coverage(wt, files):
+    """(covered, counted): how many changed code files the test suite can reach at all. A file counts as
+    reachable if it is a test itself, or a test file references it (see _reached)."""
+    code = [f for f in files if not f.lower().endswith(NON_CODE)]
+    texts = _test_texts(wt)
+    covered = sum(1 for f in code if TEST_NAME.search(f) or _reached(f, texts))
+    return covered, len(code)
+
+
+def save_test_result(ticket, wt, passed, summary, files):
+    """Store the test outcome on the ticket with what it actually covered. Passing tests that reach
+    none of the changed code are 'uncovered' (amber on the card), not a green tick."""
+    runner = test_runner(wt)
+    if not runner or summary.startswith("No test suite"):
+        update_ticket(ticket["id"], tests=None, tests_note="no test suite")
+        return
+    covered, counted = test_coverage(wt, files)
+    note = f"{runner} · {covered} of {counted} changed file{'s' if counted != 1 else ''} covered" if counted \
+        else f"{runner} · no code files changed"
+    status = "failed" if not passed else "uncovered" if counted and not covered else "passed"
+    update_ticket(ticket["id"], tests=status, tests_note=note)
 
 
 def rebase_on_main(floor, ticket, wt, agent_id=None, keep_conflict=False):
@@ -439,10 +502,16 @@ def send_back_conflict(ticket, conflict, agent_id=None):
     log(ticket, "info", "Rebase conflict with main, sent back to the developers", agent_id)
 
 
+CACHE_READ_WEIGHT = 0.1   # cache reads cost ~1/10 of input and barely touch plan limits
+
+
 def ticket_tokens(ticket_id):
-    r = store.one("SELECT COALESCE(SUM(input_tokens+output_tokens+cache_read+cache_write),0) AS n "
-                  "FROM runs WHERE ticket_id=?", (ticket_id,))
-    return r["n"]
+    """Tokens a ticket has used, for the per-ticket limit. Cache reads (Claude re-reading the
+    conversation every step) are counted at CACHE_READ_WEIGHT: counted in full, a normal run of
+    ~0.3M real tokens shows as 2M+ and trips the limit (T-132)."""
+    r = store.one("SELECT COALESCE(SUM(input_tokens+output_tokens+cache_write+cache_read*?),0) AS n "
+                  "FROM runs WHERE ticket_id=?", (CACHE_READ_WEIGHT, ticket_id))
+    return int(r["n"])
 
 
 def stop_if_over_tokens(ticket, agent_id=None):
@@ -537,6 +606,7 @@ def dev_job(agent, ticket):
         prompt += ("\nBefore replying, run the project's tests (e.g. `python -m unittest discover -s tests` "
                    "if there is a tests/ folder) and fix any failures.")
         prompt += "\nKeep changes small and focused. When done, reply with a 2-3 line summary of what you changed."
+        prompt += reserved_note(floor, ticket["text"])
         prompt += platform_note(floor)
 
         meta = {}
@@ -573,6 +643,10 @@ def dev_job(agent, ticket):
             sh(["git", "commit", "-m", f"T-{ticket['id']}: {ticket['text'][:60]}"], wt, ticket, aid)
 
         passed, tests = run_test_suite(wt)
+        try:
+            save_test_result(ticket, wt, passed, tests, changed_files(wt, floor))
+        except Exception:
+            pass   # the badge is informational; never fail the ticket over it
         if not passed:
             feedback = f"Tests failed:\n{tests}"
             if ticket["attempts"] + 1 < MAX_ATTEMPTS:
@@ -633,6 +707,60 @@ def verdict_platform_lines(text):
 RESERVED_DIRS = ("floors", "worktrees", "attachments")
 
 
+def diff_paths(diff):
+    """Paths a unified diff adds or changes (deleted files left out)."""
+    found, current = [], None
+    for line in diff.splitlines():
+        m = re.match(r'diff --git "?a/.*"? "?b/(.*?)"?$', line)
+        if m:
+            current = m.group(1)
+            if current not in found:
+                found.append(current)
+        elif line.startswith("deleted file mode") and current in found:
+            found.remove(current)
+    return found
+
+
+# On a hand-deployed floor these are the owner's decision, not an agent's: a migration is
+# irreversible, ops/ deploys the deploy, and .env holds secrets. "dir/" = a folder, else a file-name prefix.
+MANUAL_RESERVED = ["sql/", "ops/", ".env"]
+
+
+def floor_reserved(floor):
+    """The paths agents may not change on this floor: its own list if set ([] = opted out),
+    otherwise MANUAL_RESERVED on manual floors and nothing elsewhere."""
+    raw = (floor or {}).get("reserved")
+    if raw is not None:
+        try:
+            val = json.loads(raw)
+            if isinstance(val, list):
+                return [str(v) for v in val if str(v).strip()]
+        except json.JSONDecodeError:
+            pass
+    return list(MANUAL_RESERVED) if deploy_mode(floor) == "manual" else []
+
+
+def _reserved_match(path, rule):
+    return path.startswith(rule) if rule.endswith("/") else path.rsplit("/", 1)[-1].startswith(rule)
+
+
+def floor_reserved_paths(diff, floor, ticket_text):
+    """Changed paths under the floor's reserved list, except rules the ticket text itself names."""
+    text = (ticket_text or "").split(ATTACH_MARK)[0].lower()
+    rules = [r for r in floor_reserved(floor) if r.lower() not in text]
+    return [p for p in diff_paths(diff) if any(_reserved_match(p, r) for r in rules)]
+
+
+def reserved_note(floor, ticket_text=""):
+    """The dev prompt's warning about reserved paths (the ones the ticket itself names are left out)."""
+    text = (ticket_text or "").split(ATTACH_MARK)[0].lower()
+    rules = [r for r in floor_reserved(floor) if r.lower() not in text]
+    if not rules:
+        return ""
+    return ("\nDon't create or change " + ", ".join(rules) + " in this repo: those are the owner's to change "
+            "(migrations, deploy scripts, secrets). If the ticket truly needs it, say so in a NEEDS: line instead.")
+
+
 def reserved_paths(diff):
     """Paths a unified diff adds or changes that belong to A Team's own runtime data:
     first segment floors/, worktrees/ or attachments/, or a file named team.db*.
@@ -658,15 +786,28 @@ def reserved_feedback(paths):
               "different location: reply with a NEEDS: line asking the owner where it should go.")
 
 
-def send_back_reserved(ticket, diff, agent_id=None):
+def floor_reserved_feedback(paths, floor):
+    return ("This change touches paths that are reserved on this workspace (" + ", ".join(floor_reserved(floor))
+            + "): migrations, deploy scripts and secrets are the owner's decision, not an agent's:\n"
+            + "".join(f"- {p}\n" for p in paths)
+            + "Undo those changes and do the ticket without them. If it can't be done without them, "
+              "reply with a NEEDS: line saying exactly what change is needed there, so the owner can do it "
+              "or name the path in the ticket.")
+
+
+def send_back_reserved(ticket, diff, agent_id=None, floor=None):
     """Fail the ticket back to todo (or failed, once out of attempts) if the diff touches
-    A Team's runtime directories. Returns True if it did."""
+    A Team's runtime directories, or the floor's own reserved paths. Returns True if it did."""
     paths = reserved_paths(diff)
+    feedback, what = reserved_feedback(paths), "A Team's runtime directories"
+    if not paths and floor is not None:
+        paths = floor_reserved_paths(diff, floor, ticket.get("text"))
+        feedback, what = floor_reserved_feedback(paths, floor), "reserved paths"
     if not paths:
         return False
     status = "todo" if ticket["attempts"] < MAX_ATTEMPTS else "failed"
-    update_ticket(ticket["id"], status=status, feedback=reserved_feedback(paths))
-    log(ticket, "err", "Change touches A Team's runtime directories: " + ", ".join(paths)
+    update_ticket(ticket["id"], status=status, feedback=feedback)
+    log(ticket, "err", f"Change touches {what}: " + ", ".join(paths)
         + (". Sent back to the developers." if status == "todo" else ". Needs a human."), agent_id)
     return True
 
@@ -683,11 +824,15 @@ def review_job(agent, ticket):
         if conflict:
             send_back_conflict(ticket, conflict, aid)
             return
-        diff = sh(["git", "diff", f"{floor['main_branch']}...HEAD"], wt, ticket, aid)
-        if send_back_reserved(ticket, diff, aid):
+        diff = sh(["git", "diff", f"{ticket_base(floor)}...HEAD"], wt, ticket, aid)
+        if send_back_reserved(ticket, diff, aid, floor=floor):
             return
         passed, tests = run_test_suite(wt)
         log(ticket, "info", f"Tests: {tests.splitlines()[0]}", aid)
+        try:
+            save_test_result(ticket, wt, passed, tests, diff_paths(diff))
+        except Exception:
+            pass   # the badge is informational; never fail the review over it
         if not passed:
             feedback = f"Tests failed after rebasing onto main:\n{tests}"
             if ticket["attempts"] < MAX_ATTEMPTS:
@@ -1334,66 +1479,20 @@ def screenshot(ticket_id, side, path, server_url):
     return out.read_bytes()
 
 
-def deploy(ticket_id):
-    t = store.one("SELECT * FROM tickets WHERE id=?", (ticket_id,))
-    if not t or t["status"] != "awaiting_deploy":
-        return
-    floor = store.one("SELECT * FROM floors WHERE id=?", (t["floor_id"],))
-    update_ticket(t["id"], status="deploying")
-    try:
-        wt = ensure_worktree(floor, t, None)
-        conflict = rebase_on_main(floor, t, wt)
-        if conflict:
-            send_back_conflict(t, conflict)
-            return
-        if send_back_reserved(t, sh(["git", "diff", f"{floor['main_branch']}...HEAD"], wt, t, show=False)):
-            return
-        passed, tests = run_test_suite(wt)
-        if not passed:
-            update_ticket(t["id"], status="todo",
-                          feedback=f"Tests failed after rebasing onto main. Fix them against the latest main:\n{tests}")
-            log(t, "info", "Tests failed after rebasing onto main, sent back to the developers")
-            return
-        remove_worktree(floor, t)
-        with git_lock(floor["id"]):
-            if floor["github"] and t["pr_url"]:
-                sh(["gh", "pr", "merge", t["pr_url"], "--squash", "--delete-branch"], floor["path"], t,
-                   account=floor["gh_account"])
-                sh(["git", "pull", "--ff-only"], floor["path"], t, account=floor["gh_account"])
-            else:
-                sh(["git", "merge", "--no-ff", t["branch"], "-m", f"Deploy T-{t['id']}: {t['text'][:60]}"],
-                   floor["path"], t)
-                sh(["git", "branch", "-d", t["branch"]], floor["path"], t)
-            mode = deploy_mode(floor)
-            if mode == "command" and floor["deploy_cmd"]:
-                out = sh(["powershell", "-NoProfile", "-Command", floor["deploy_cmd"]], floor["path"], t)
-                if out:
-                    log(t, "info", out[-800:])
-        if mode == "manual":   # A Team merges and stops; the owner deploys it by hand
-            update_ticket(t["id"], status="awaiting_hand_deploy")
-            log(t, "ok", f"T-{t['id']} merged to {floor['main_branch']}. Deploy it by hand, then mark it deployed.")
-            return
-        update_ticket(t["id"], status="done", shipped_at=time.time())
-        log(t, "ok", f"T-{t['id']} shipped to {floor['main_branch']} ✔")
-        if is_self_floor(floor):
-            try:
-                self_update(floor, t)
-            except StepError:
-                pass   # already logged; the ticket itself shipped fine
-    except Exception as e:
-        log(t, "err", "Deploy failed: " + str(e))
-        update_ticket(t["id"], status="awaiting_deploy")
-
-
+# ----------------------------------------------------------------------------
+# Hand deploy: on a 'manual' floor A Team merges and then stops. The card shows the
+# commands to run (worked out from what changed), and nothing counts as shipped until
+# you press "Mark shipped".
+# ----------------------------------------------------------------------------
 DEPLOY_MODES = ("manual", "command", "none")
 
 
 def deploy_mode(floor):
     """What happens after the merge: manual (stop, the owner deploys) | command (run deploy_cmd) | none (done)."""
-    mode = floor.get("deploy_mode")
+    mode = (floor or {}).get("deploy_mode")
     if mode in DEPLOY_MODES:
         return mode
-    return "command" if floor.get("deploy_cmd") else "manual"
+    return "command" if (floor or {}).get("deploy_cmd") else "manual"
 
 
 def default_deploy_mode(floor):
@@ -1412,11 +1511,240 @@ def seed_deploy_modes():
     store.kv_set("deploy_modes_seeded", True)
 
 
+PLATFORM_DEPLOY = {   # IOKitchens/platform: seeded once, edit in Settings afterwards
+    "work_path": str(Path.home() / "dev" / "platform"),
+    "steps": [
+        {"name": "pull", "cmd": "git -C {work_path} pull --ff-only"},
+        {"name": "migrate", "when": "sql/",
+         "cmd": 'ssh ioeats-root "sudo -u ioeats /opt/ioeats/platform/ops/run.sh ingest.migrate"'},
+        {"name": "deploy", "cmd": 'ssh ioeats-root "bash /opt/ioeats/platform/ops/deploy.sh"'},
+    ],
+}
+
+
+def seed_deploy_settings():
+    for f in store.q("SELECT * FROM floors WHERE lower(github)='iokitchens/platform' AND deploy_steps IS NULL"):
+        store.ex("UPDATE floors SET deploy_steps=?, work_path=COALESCE(work_path, ?) WHERE id=?",
+                 (json.dumps(PLATFORM_DEPLOY["steps"], indent=2), PLATFORM_DEPLOY["work_path"], f["id"]))
+
+
+def parse_deploy_steps(raw):
+    """'' / None -> None. Otherwise a JSON list of {"name", "cmd", "when"?}; raises ValueError if not."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        steps = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Deploy steps are not valid JSON: {e}")
+    if not isinstance(steps, list) or not all(isinstance(s, dict) and str(s.get("cmd") or "").strip() for s in steps):
+        raise ValueError('Deploy steps must be a list like [{"name": "deploy", "cmd": "...", "when": "sql/"}]')
+    return steps
+
+
+def _when_matches(when, files):
+    """A step with `when` (a path prefix, or a list of them) is only shown if a changed file starts with it."""
+    if not when:
+        return True
+    prefixes = [when] if isinstance(when, str) else list(when)
+    return any(f.startswith(p) for f in files for p in prefixes if p)
+
+
+def deploy_steps(floor, files, sha=""):
+    """The commands for a hand deploy of `files`, in order, with {repo} {branch} {sha} {work_path} filled in."""
+    try:
+        steps = parse_deploy_steps(floor.get("deploy_steps")) or []
+    except ValueError:
+        steps = []
+    if not steps and floor.get("work_path"):   # nothing configured: at least bring your clone up to date
+        steps = [{"name": "pull", "cmd": "git -C {work_path} pull --ff-only"}]
+    work = floor.get("work_path") or ""
+    subs = {"repo": floor.get("github") or floor.get("path") or "", "branch": floor.get("main_branch") or "main",
+            "sha": sha[:12], "work_path": f'"{work}"' if " " in work else work}
+    out = []
+    for s in steps:
+        if _when_matches(s.get("when"), files):
+            cmd = str(s["cmd"])
+            for k, v in subs.items():
+                cmd = cmd.replace("{" + k + "}", v)
+            out.append({"name": str(s.get("name") or f"step {len(out) + 1}"), "cmd": cmd})
+    return out
+
+
+def changed_dirs(files):
+    """Top-level folders a change touched ('/' for files in the repo root)."""
+    return sorted({f.split("/", 1)[0] + "/" if "/" in f else "/" for f in files})
+
+
+def work_clone_warnings(floor):
+    """Problems with YOUR clone that would make the pull step fail or fork off an old main."""
+    work = floor.get("work_path")
+    if not work:
+        return []
+    path = Path(work)
+    if not (path / ".git").exists():
+        return [f"Your working clone {work} isn't a git repo (check the path in Settings)."]
+    out = []
+    try:
+        if floor.get("github"):
+            sh(["git", "fetch", "origin", "--quiet"], path, show=False, account=floor.get("gh_account"))
+        dirty = sh(["git", "status", "--porcelain"], path, show=False).splitlines()
+        if dirty:
+            out.append(f"Your clone has {len(dirty)} uncommitted change{'s' if len(dirty) != 1 else ''}: "
+                       "commit or stash them before you pull.")
+        main = f"origin/{floor.get('main_branch') or 'main'}"
+        branch = sh(["git", "branch", "--show-current"], path, show=False)
+        if branch and branch != (floor.get("main_branch") or "main"):
+            out.append(f"Your clone is on branch {branch}, not {floor.get('main_branch') or 'main'}.")
+        ahead, behind = (int(n) for n in sh(["git", "rev-list", "--left-right", "--count", f"HEAD...{main}"],
+                                            path, show=False).split())
+        if ahead:
+            out.append(f"Your clone has {ahead} commit{'s' if ahead != 1 else ''} not on {main}: "
+                       "push or rebase them, or pull --ff-only will fail.")
+        if behind:
+            out.append(f"Your clone is {behind} commit{'s' if behind != 1 else ''} behind {main}. "
+                       "Step 1 brings it up to date.")
+    except Exception as e:
+        out.append(f"Couldn't check your clone: {str(e)[:200]}")
+    return out
+
+
+def hand_deploy_plan(floor, files, sha, ids):
+    return {"steps": deploy_steps(floor, files, sha), "dirs": changed_dirs(files), "files": len(files),
+            "sha": sha[:12], "batch": ids, "warnings": work_clone_warnings(floor), "checked": time.time()}
+
+
+def recheck_plan(ticket_id):
+    """Re-run the clone check of a hand deploy (after you pulled / committed)."""
+    t = store.one("SELECT * FROM tickets WHERE id=?", (ticket_id,))
+    if not t or t["status"] != "awaiting_hand_deploy" or not t.get("deploy_plan"):
+        raise StepError("This ticket isn't waiting for a hand deploy")
+    floor = store.one("SELECT * FROM floors WHERE id=?", (t["floor_id"],))
+    plan = json.loads(t["deploy_plan"])
+    plan.update(warnings=work_clone_warnings(floor), checked=time.time())
+    for tid in plan.get("batch") or [t["id"]]:
+        store.ex("UPDATE tickets SET deploy_plan=? WHERE id=? AND status='awaiting_hand_deploy'", (json.dumps(plan), tid))
+
+
+def mark_shipped(ticket_id, shipped=True, note=""):
+    """'✓ Mark shipped' (the only way a hand deploy becomes done) or '✗ Didn't ship' (stays, with a note).
+    A batch from "Merge all" is shipped together."""
+    t = store.one("SELECT * FROM tickets WHERE id=?", (ticket_id,))
+    if not t or t["status"] != "awaiting_hand_deploy":
+        raise StepError("This ticket isn't waiting for a hand deploy")
+    ids = (json.loads(t["deploy_plan"] or "{}").get("batch") or [t["id"]]) if t.get("deploy_plan") else [t["id"]]
+    now = time.time()
+    for tid in ids:
+        tt = store.one("SELECT * FROM tickets WHERE id=? AND status='awaiting_hand_deploy'", (tid,))
+        if not tt:
+            continue
+        if shipped:
+            update_ticket(tid, status="done", shipped_at=now, feedback=None)
+            log(tt, "ok", f"T-{tid} marked shipped ✔")
+        else:
+            note = (note or "").strip() or "no note"
+            update_ticket(tid, feedback=f"Didn't ship: {note}")
+            log(tt, "err", f"T-{tid} didn't ship: {note}")
+    return ids
+
+
+def ticket_base(floor):
+    """What a ticket branch is compared with: origin/main on GitHub floors (rebase_on_main fetches it,
+    and the floor's local main can lag behind it), the local main otherwise."""
+    return f"origin/{floor['main_branch']}" if floor.get("github") else floor["main_branch"]
+
+
+def changed_files(wt, floor):
+    return [f for f in sh(["git", "diff", "--name-only", f"{ticket_base(floor)}...HEAD"], wt, show=False).splitlines()
+            if f.strip()]
+
+
+def deploy(ticket_id, batch=None):
+    """Merge one approved ticket and, depending on the floor's deploy_mode, deploy it or hand it to you.
+    batch: the list of ticket ids of a "Merge all" (the combined plan is written by deploy_all).
+    Returns the changed files if the ticket was merged on a manual floor, else None."""
+    t = store.one("SELECT * FROM tickets WHERE id=?", (ticket_id,))
+    if not t or t["status"] != "awaiting_deploy":
+        return None
+    floor = store.one("SELECT * FROM floors WHERE id=?", (t["floor_id"],))
+    mode = deploy_mode(floor)
+    update_ticket(t["id"], status="deploying")
+    try:
+        wt = ensure_worktree(floor, t, None)
+        conflict = rebase_on_main(floor, t, wt)
+        if conflict:
+            send_back_conflict(t, conflict)
+            return None
+        if send_back_reserved(t, sh(["git", "diff", f"{ticket_base(floor)}...HEAD"], wt, t, show=False),
+                              floor=floor):
+            return None
+        files = changed_files(wt, floor)
+        passed, tests = run_test_suite(wt)
+        if not passed:
+            update_ticket(t["id"], status="todo",
+                          feedback=f"Tests failed after rebasing onto main. Fix them against the latest main:\n{tests}")
+            log(t, "info", "Tests failed after rebasing onto main, sent back to the developers")
+            return None
+        remove_worktree(floor, t)
+        with git_lock(floor["id"]):
+            if floor["github"] and t["pr_url"]:
+                sh(["gh", "pr", "merge", t["pr_url"], "--squash", "--delete-branch"], floor["path"], t,
+                   account=floor["gh_account"])
+                sh(["git", "pull", "--ff-only"], floor["path"], t, account=floor["gh_account"])
+            else:
+                sh(["git", "merge", "--no-ff", t["branch"], "-m", f"Deploy T-{t['id']}: {t['text'][:60]}"],
+                   floor["path"], t)
+                sh(["git", "branch", "-d", t["branch"]], floor["path"], t)
+            sha = sh(["git", "rev-parse", "HEAD"], floor["path"], show=False)
+            if mode == "command" and floor["deploy_cmd"]:
+                out = sh(["powershell", "-NoProfile", "-Command", floor["deploy_cmd"]], floor["path"], t)
+                if out:
+                    log(t, "info", out[-800:])
+        if mode == "manual":
+            # merged, NOT shipped: production hasn't been touched until you run the steps
+            update_ticket(t["id"], status="awaiting_hand_deploy",
+                          deploy_plan=json.dumps(hand_deploy_plan(floor, files, sha, batch or [t["id"]])))
+            log(t, "me", f"T-{t['id']} merged into {floor['main_branch']}. Run the deploy steps on the card, "
+                         "then press ✓ Mark shipped.")
+            return files
+        update_ticket(t["id"], status="done", shipped_at=time.time())
+        log(t, "ok", f"T-{t['id']} shipped to {floor['main_branch']} ✔")
+        if is_self_floor(floor):
+            try:
+                self_update(floor, t)
+            except StepError:
+                pass   # already logged; the ticket itself shipped fine
+        return None
+    except Exception as e:
+        log(t, "err", "Deploy failed: " + str(e))
+        update_ticket(t["id"], status="awaiting_deploy")
+        return None
+
+
 def deploy_all(ticket_ids):
     """Deploy several approved tickets in order. One at a time, so each rebases onto
-    the main that already has the previous ones merged."""
+    the main that already has the previous ones merged. On a manual floor the merged ones
+    share ONE combined list of steps (one pull, one migrate if any touched sql/, one deploy)."""
+    merged = {}   # ticket id -> changed files, for tickets merged on a manual floor
     for tid in ticket_ids:
-        deploy(tid)
+        files = deploy(tid, batch=list(ticket_ids))
+        if files is not None:
+            merged[tid] = files
+    if len(merged) < 2:
+        if merged:   # only one made it: its plan is just its own
+            tid = next(iter(merged))
+            t = store.one("SELECT * FROM tickets WHERE id=?", (tid,))
+            plan = json.loads(t["deploy_plan"])
+            plan["batch"] = [tid]
+            store.ex("UPDATE tickets SET deploy_plan=? WHERE id=?", (json.dumps(plan), tid))
+        return
+    first = store.one("SELECT * FROM tickets WHERE id=?", (min(merged),))
+    floor = store.one("SELECT * FROM floors WHERE id=?", (first["floor_id"],))
+    files = sorted({f for fs in merged.values() for f in fs})
+    sha = sh(["git", "rev-parse", "HEAD"], floor["path"], show=False)
+    plan = json.dumps(hand_deploy_plan(floor, files, sha, sorted(merged)))
+    for tid in merged:
+        store.ex("UPDATE tickets SET deploy_plan=? WHERE id=?", (plan, tid))
 
 
 # ----------------------------------------------------------------------------

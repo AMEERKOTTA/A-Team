@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     text      TEXT NOT NULL,
     status    TEXT NOT NULL DEFAULT 'todo',
               -- todo | in_progress | review | reviewing | awaiting_deploy | deploying | done | failed
-              -- (awaiting_hand_deploy = merged, the owner deploys it by hand)
+              -- awaiting_hand_deploy = merged, waiting for you to run the deploy commands
               -- (report tasks end in delivered | blocked)
     branch    TEXT,
     pr_url    TEXT,
@@ -156,11 +156,22 @@ def init():
             _conn.execute("ALTER TABLE tickets ADD COLUMN platform_issue TEXT")
         if "report_cfg" not in cols:   # JSON report settings of this floor (output_dir, work_dir, preflight...)
             _conn.execute("ALTER TABLE floors ADD COLUMN report_cfg TEXT")
-        if "deploy_mode" not in cols:  # manual = A Team merges and stops | command = run deploy_cmd | none = done
+        # How a floor goes live after A Team merges (engine.deploy):
+        #   manual  = A Team merges, then shows you the commands; nothing is "shipped" until you say so
+        #   command = run deploy_cmd after the merge    none = the merge is the deploy (e.g. A Team itself)
+        if "deploy_mode" not in cols:
             _conn.execute("ALTER TABLE floors ADD COLUMN deploy_mode TEXT NOT NULL DEFAULT 'manual'")
             _conn.execute("UPDATE floors SET deploy_mode='command' WHERE deploy_cmd IS NOT NULL")
-        if "deploy_steps" not in cols:  # JSON list of steps
+        if "deploy_steps" not in cols:   # JSON [{"name", "cmd", "when"?}] shown on the card for manual deploys
             _conn.execute("ALTER TABLE floors ADD COLUMN deploy_steps TEXT")
+        if "work_path" not in cols:      # YOUR working clone of the repo (not A Team's floor clone)
+            _conn.execute("ALTER TABLE floors ADD COLUMN work_path TEXT")
+        if "reserved" not in cols:       # JSON list of paths agents may not change; NULL = default for the mode
+            _conn.execute("ALTER TABLE floors ADD COLUMN reserved TEXT")
+        if "deploy_plan" not in tcols:   # manual deploys: the commands to run, changed dirs, clone warnings (JSON)
+            _conn.execute("ALTER TABLE tickets ADD COLUMN deploy_plan TEXT")
+        if "tests_note" not in tcols:    # what the test run covered, e.g. "pytest · 0 of 1 changed files covered"
+            _conn.execute("ALTER TABLE tickets ADD COLUMN tests_note TEXT")
         # skills / connectors turned on for a floor, with optional per-floor settings
         _conn.execute("""CREATE TABLE IF NOT EXISTS floor_extras (
             id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -177,7 +188,8 @@ def init():
         if not q("SELECT id FROM floors"):
             seed()
         kv_set("seeded", True)
-    # anything interrupted by a restart goes back to the queue
+    # anything interrupted by a restart goes back to the queue.
+    # (awaiting_hand_deploy is left alone: the merge really happened, re-merging would fail)
     ex("UPDATE tickets SET status='todo' WHERE status='in_progress'")
     ex("UPDATE tickets SET status='review' WHERE status='reviewing'")
     ex("UPDATE tickets SET status='awaiting_deploy' WHERE status='deploying'")

@@ -52,7 +52,7 @@ class LimitsTest(unittest.TestCase):
         self.assertTrue(t["feedback"].startswith(engine.CONFLICT_PREFIX))
 
     def test_over_token_limit_not_picked_up_again(self):
-        store.ex("INSERT INTO runs (ticket_id, input_tokens, cache_read) VALUES (?, ?, ?)",
+        store.ex("INSERT INTO runs (ticket_id, input_tokens, output_tokens) VALUES (?, ?, ?)",
                  (self.tid, 1000, engine.MAX_TICKET_TOKENS))
         with mock.patch.object(engine, "run_claude", side_effect=AssertionError("must not run")), \
                 mock.patch.object(engine, "ensure_worktree", side_effect=AssertionError("must not run")):
@@ -63,6 +63,15 @@ class LimitsTest(unittest.TestCase):
         self.assertEqual(t["attempts"], 0)
         self.assertIsNone(store.claim(self.fid, "todo", "in_progress", 1))
         self.assertIsNone(store.claim(self.fid, "review", "reviewing", 2))
+
+    def test_cache_reads_count_at_a_tenth(self):
+        # T-132: one normal dev run, mostly cache reads. Counted in full it was 2,196,351 tokens
+        # and the ticket was failed; weighted it is ~0.3M, well under the limit.
+        store.ex("INSERT INTO runs (ticket_id, input_tokens, output_tokens, cache_read, cache_write) "
+                 "VALUES (?, 56, 12258, 2112889, 71148)", (self.tid,))
+        self.assertEqual(engine.ticket_tokens(self.tid), 56 + 12258 + 71148 + 211288)
+        self.assertFalse(engine.stop_if_over_tokens(self.ticket()))
+        self.assertEqual(self.ticket()["status"], "todo")
 
 
 if __name__ == "__main__":
