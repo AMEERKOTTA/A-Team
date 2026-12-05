@@ -359,7 +359,16 @@ class Handler(BaseHTTPRequestHandler):
             case ["api", "tickets", tid, "mark_done"]:      # a manual task you did yourself
                 now = time.time()
                 store.ex("UPDATE tickets SET status='done', updated=?, shipped_at=? WHERE id=? AND kind='manual'", (now, now, int(tid)))
-            case ["api", "tickets", tid, "open"]:           # open a file a report delivered (or its folder)
+            case ["api", "tickets", tid, "shipped"]:        # merged, then you deployed it by hand
+                if not store.mark_shipped(int(tid)):
+                    raise ValueError("Only a ticket waiting for a hand deploy can be marked shipped")
+                store.log(store.one("SELECT * FROM tickets WHERE id=?", (int(tid),)), "me", f"T-{tid} marked shipped ✔")
+            case ["api", "tickets", tid, "not_shipped"]:    # the hand deploy rolled back: keep waiting, with a note
+                if not store.mark_not_shipped(int(tid), d.get("note")):
+                    raise ValueError("Only a ticket waiting for a hand deploy can be marked as not shipped")
+                store.log(store.one("SELECT * FROM tickets WHERE id=?", (int(tid),)), "me",
+                          f"T-{tid} didn't ship: {(d.get('note') or '').strip() or 'no note'}")
+            case ["api", "tickets", tid, "open"]:          # open a file a report delivered (or its folder)
                 engine.open_delivered(int(tid), int(d.get("index", 0)), bool(d.get("folder")))
             case ["api", "tickets", tid, "delete"]:
                 store.ex("DELETE FROM tickets WHERE id=? AND status IN ('backlog','todo','failed','done','answered','delivered','blocked')", (int(tid),))

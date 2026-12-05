@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     floor_id  INTEGER NOT NULL,
     text      TEXT NOT NULL,
     status    TEXT NOT NULL DEFAULT 'todo',
-              -- todo | in_progress | review | reviewing | awaiting_deploy | deploying | done | failed
+              -- todo | in_progress | review | reviewing | awaiting_deploy | deploying | awaiting_hand_deploy | done | failed
               -- (report tasks end in delivered | blocked)
     branch    TEXT,
     pr_url    TEXT,
@@ -169,11 +169,28 @@ def init():
         if not q("SELECT id FROM floors"):
             seed()
         kv_set("seeded", True)
-    # anything interrupted by a restart goes back to the queue
+    # anything interrupted by a restart goes back to the queue.
+    # awaiting_hand_deploy is NOT reset: the merge really happened, re-merging would fail.
     ex("UPDATE tickets SET status='todo' WHERE status='in_progress'")
     ex("UPDATE tickets SET status='review' WHERE status='reviewing'")
     ex("UPDATE tickets SET status='awaiting_deploy' WHERE status='deploying'")
     ex("UPDATE tickets SET status='todo' WHERE status='answering'")
+
+
+def mark_shipped(tid):
+    """"✓ Mark shipped": the only way from awaiting_hand_deploy to done. Returns True if it moved."""
+    now = time.time()
+    with _lock:
+        return _conn.execute("UPDATE tickets SET status='done', feedback=NULL, updated=?, shipped_at=? "
+                             "WHERE id=? AND status='awaiting_hand_deploy'", (now, now, tid)).rowcount > 0
+
+
+def mark_not_shipped(tid, note):
+    """"✗ Didn't ship" (e.g. deploy.sh rolled back): stays in awaiting_hand_deploy, with the note."""
+    note = (note or "").strip() or "Didn't ship"
+    with _lock:
+        return _conn.execute("UPDATE tickets SET status='awaiting_hand_deploy', feedback=?, updated=? "
+                             "WHERE id=? AND status='awaiting_hand_deploy'", (note, time.time(), tid)).rowcount > 0
 
 
 def seed():
