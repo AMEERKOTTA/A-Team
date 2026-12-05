@@ -225,7 +225,7 @@ const COLS = [
   { key: 'todo', title: 'Todo', color: 'var(--faint)', has: ['todo'] },
   { key: 'progress', title: 'In progress', color: 'var(--amber)', has: ['in_progress'] },
   { key: 'review', title: 'Review', color: 'var(--accent)', has: ['review', 'reviewing'] },
-  { key: 'deploy', title: 'Awaiting deploy', color: 'var(--green)', has: ['awaiting_deploy', 'deploying'] },
+  { key: 'deploy', title: 'Awaiting deploy', color: 'var(--green)', has: ['awaiting_deploy', 'deploying', 'awaiting_hand_deploy'] },
   { key: 'done', title: 'Done', color: 'var(--blue)', has: ['done', 'failed', 'delivered', 'blocked'] },
 ];
 
@@ -243,7 +243,7 @@ function ticketCard(t) {
   const label = manual ? (t.status === 'done' ? 'Done by you' : 'Manual · for you to do, not an agent') : {
     todo: t.attempts ? '↩ back to dev with notes' : report ? 'Waiting for a free agent' : 'Waiting for a free developer',
     in_progress: report ? 'Making the report' : 'Writing code', review: 'Waiting for a reviewer', reviewing: 'Reviewing',
-    awaiting_deploy: 'Approved · waiting for you', deploying: 'Deploying…', done: 'Shipped', failed: 'Failed · see activity log',
+    awaiting_deploy: 'Approved · waiting for you', deploying: 'Deploying…', awaiting_hand_deploy: 'Merged · deploy it by hand', done: 'Shipped', failed: 'Failed · see activity log',
     delivered: 'Delivered', blocked: 'Blocked',
   }[t.status];
   const link = t.pr_url ? `<a href="${esc(t.pr_url)}" target="_blank">PR #${esc(t.pr_url.split('/').pop())}</a>`
@@ -268,6 +268,7 @@ function ticketCard(t) {
     ${t.status === 'awaiting_deploy' ? `<div class="act"><button class="btn sm" data-preview="${t.id}">👁 Preview</button><button class="btn green sm" data-deploy="${t.id}">🚀 Deploy</button></div>` : ''}
     ${['failed', 'blocked'].includes(t.status) ? `<div class="act"><button class="btn sm" data-retry="${t.id}">↻ Retry</button></div>` : ''}
     ${manual && t.status === 'todo' ? `<div class="act"><button class="btn green sm" data-markdone="${t.id}">✓ Mark done</button></div>` : ''}
+    ${t.status === 'awaiting_hand_deploy' ? `<div class="act"><button class="btn green sm" data-markdone="${t.id}">✓ Mark deployed</button></div>` : ''}
   </div>`;
 }
 

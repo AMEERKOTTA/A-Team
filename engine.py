@@ -1364,10 +1364,15 @@ def deploy(ticket_id):
                 sh(["git", "merge", "--no-ff", t["branch"], "-m", f"Deploy T-{t['id']}: {t['text'][:60]}"],
                    floor["path"], t)
                 sh(["git", "branch", "-d", t["branch"]], floor["path"], t)
-            if floor["deploy_cmd"]:
+            mode = deploy_mode(floor)
+            if mode == "command" and floor["deploy_cmd"]:
                 out = sh(["powershell", "-NoProfile", "-Command", floor["deploy_cmd"]], floor["path"], t)
                 if out:
                     log(t, "info", out[-800:])
+        if mode == "manual":   # A Team merges and stops; the owner deploys it by hand
+            update_ticket(t["id"], status="awaiting_hand_deploy")
+            log(t, "ok", f"T-{t['id']} merged to {floor['main_branch']}. Deploy it by hand, then mark it deployed.")
+            return
         update_ticket(t["id"], status="done", shipped_at=time.time())
         log(t, "ok", f"T-{t['id']} shipped to {floor['main_branch']} ✔")
         if is_self_floor(floor):
@@ -1378,6 +1383,33 @@ def deploy(ticket_id):
     except Exception as e:
         log(t, "err", "Deploy failed: " + str(e))
         update_ticket(t["id"], status="awaiting_deploy")
+
+
+DEPLOY_MODES = ("manual", "command", "none")
+
+
+def deploy_mode(floor):
+    """What happens after the merge: manual (stop, the owner deploys) | command (run deploy_cmd) | none (done)."""
+    mode = floor.get("deploy_mode")
+    if mode in DEPLOY_MODES:
+        return mode
+    return "command" if floor.get("deploy_cmd") else "manual"
+
+
+def default_deploy_mode(floor):
+    """A Team's own repo is the only workspace it deploys automatically; every other one is hand-deployed."""
+    return "none" if is_self_floor(floor) else "manual"
+
+
+def seed_deploy_modes():
+    """Once: the existing A Team workspace keeps deploying itself after the deploy_mode migration
+    (which made every floor without a deploy_cmd 'manual'). Later choices in Settings are left alone."""
+    if store.kv_get("deploy_modes_seeded"):
+        return
+    for f in store.q("SELECT * FROM floors WHERE deploy_mode='manual' AND deploy_cmd IS NULL"):
+        if is_self_floor(f):
+            store.ex("UPDATE floors SET deploy_mode='none' WHERE id=?", (f["id"],))
+    store.kv_set("deploy_modes_seeded", True)
 
 
 def deploy_all(ticket_ids):
@@ -1572,9 +1604,10 @@ def add_github_floor(full_name, account=None):
         raise ValueError(f"A workspace called '{name}' already exists")
     path = FLOORS_DIR / name
     account = account or gh_user()
-    fid = store.ex("INSERT INTO floors (name, path, github, gh_account, state, state_msg, created) "
-                   "VALUES (?,?,?,?,?,?,?)",
-                   (name, str(path), full_name, account, "cloning", f"Cloning from GitHub as @{account}…", time.time()))
+    fid = store.ex("INSERT INTO floors (name, path, github, gh_account, deploy_mode, state, state_msg, created) "
+                   "VALUES (?,?,?,?,?,?,?,?)",
+                   (name, str(path), full_name, account, default_deploy_mode({"github": full_name}),
+                    "cloning", f"Cloning from GitHub as @{account}…", time.time()))
     store.add_default_agents(fid)
 
     def clone():
@@ -1602,7 +1635,10 @@ def add_local_floor(path_str):
     remote = subprocess.run(["git", "remote", "get-url", "origin"], cwd=path,
                             capture_output=True, text=True).stdout.strip()
     m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(\.git)?$", remote)
-    fid = store.ex("INSERT INTO floors (name, path, github, gh_account, main_branch, created) VALUES (?,?,?,?,?,?)",
-                   (name, str(path), m.group(1) if m else None, gh_user() if m else None, branch, time.time()))
+    github = m.group(1) if m else None
+    fid = store.ex("INSERT INTO floors (name, path, github, gh_account, main_branch, deploy_mode, created) "
+                   "VALUES (?,?,?,?,?,?,?)",
+                   (name, str(path), github, gh_user() if m else None, branch,
+                    default_deploy_mode({"github": github}), time.time()))
     store.add_default_agents(fid)
     return fid
