@@ -1334,6 +1334,46 @@ def screenshot(ticket_id, side, path, server_url):
     return out.read_bytes()
 
 
+# Hand-deploy steps: one per line, "<name>  <command>" with an optional trailing "when: <path prefix>"
+# (the step is only shown when the merged change touches a file under that prefix).
+_WHEN = re.compile(r"\s+when:\s*(\S+)\s*$")
+
+
+def parse_deploy_steps(text):
+    steps = []
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        when = _WHEN.search(line)
+        if when:
+            line = line[:when.start()]
+        name, _, cmd = line.partition(" ")
+        if not cmd.strip():
+            raise ValueError(f"Deploy step '{name}' needs a command after its name")
+        steps.append({"name": name, "cmd": cmd.strip(), **({"when": when.group(1)} if when else {})})
+    return steps
+
+
+def format_deploy_steps(steps):
+    return "\n".join(f"{s['name']}  {s['cmd']}" + (f"   when: {s['when']}" if s.get("when") else "")
+                     for s in steps or [])
+
+
+def render_deploy_steps(steps, repo, branch, sha, changed):
+    """The floor's template for one merge: {repo} {branch} {sha} filled in, `when` steps
+    kept only if a changed file is under that path."""
+    def touched(prefix):
+        return any(f.startswith(prefix) or ("/" + prefix) in "/" + f for f in changed)
+    out = []
+    for s in steps or []:
+        if s.get("when") and not touched(s["when"]):
+            continue
+        cmd = s["cmd"].replace("{repo}", repo or "").replace("{branch}", branch or "").replace("{sha}", sha or "")
+        out.append({"name": s["name"], "cmd": cmd})
+    return out
+
+
 def deploy(ticket_id):
     t = store.one("SELECT * FROM tickets WHERE id=?", (ticket_id,))
     if not t or t["status"] != "awaiting_deploy":
@@ -1348,6 +1388,7 @@ def deploy(ticket_id):
             return
         if send_back_reserved(t, sh(["git", "diff", f"{floor['main_branch']}...HEAD"], wt, t, show=False)):
             return
+        changed = sh(["git", "diff", "--name-only", f"{floor['main_branch']}...HEAD"], wt, t, show=False).splitlines()
         passed, tests = run_test_suite(wt)
         if not passed:
             update_ticket(t["id"], status="todo",
@@ -1368,8 +1409,15 @@ def deploy(ticket_id):
                 out = sh(["powershell", "-NoProfile", "-Command", floor["deploy_cmd"]], floor["path"], t)
                 if out:
                     log(t, "info", out[-800:])
-        update_ticket(t["id"], status="done", shipped_at=time.time())
-        log(t, "ok", f"T-{t['id']} shipped to {floor['main_branch']} ✔")
+            template = json.loads(floor.get("deploy_steps") or "[]")
+            sha = sh(["git", "rev-parse", "HEAD"], floor["path"], t, show=False).strip() if template else ""
+        steps = render_deploy_steps(template, floor["github"] or floor["path"], floor["main_branch"], sha, changed)
+        if steps:   # merged; the rest is run by you, then "Mark shipped"
+            update_ticket(t["id"], status="awaiting_hand_deploy", deploy_steps=json.dumps(steps))
+            log(t, "ok", f"T-{t['id']} merged into {floor['main_branch']}. Run the {len(steps)} deploy steps on its card")
+        else:
+            update_ticket(t["id"], status="done", shipped_at=time.time())
+            log(t, "ok", f"T-{t['id']} shipped to {floor['main_branch']} ✔")
         if is_self_floor(floor):
             try:
                 self_update(floor, t)

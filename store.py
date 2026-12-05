@@ -153,6 +153,10 @@ def init():
             _conn.execute("ALTER TABLE tickets ADD COLUMN platform_issue TEXT")
         if "report_cfg" not in cols:   # JSON report settings of this floor (output_dir, work_dir, preflight...)
             _conn.execute("ALTER TABLE floors ADD COLUMN report_cfg TEXT")
+        if "deploy_steps" not in cols:  # JSON [{name, cmd, when?}]: steps you run by hand after the merge
+            _conn.execute("ALTER TABLE floors ADD COLUMN deploy_steps TEXT")
+        if "deploy_steps" not in tcols:  # JSON [{name, cmd}]: the floor's steps rendered for this ticket
+            _conn.execute("ALTER TABLE tickets ADD COLUMN deploy_steps TEXT")
         # skills / connectors turned on for a floor, with optional per-floor settings
         _conn.execute("""CREATE TABLE IF NOT EXISTS floor_extras (
             id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -169,6 +173,7 @@ def init():
         if not q("SELECT id FROM floors"):
             seed()
         kv_set("seeded", True)
+    seed_platform_deploy_steps()
     # anything interrupted by a restart goes back to the queue
     ex("UPDATE tickets SET status='todo' WHERE status='in_progress'")
     ex("UPDATE tickets SET status='review' WHERE status='reviewing'")
@@ -185,6 +190,26 @@ def seed():
     # Bring over T-2 from v0 (its branch still exists) so it can be reviewed + deployed
     ex("INSERT INTO tickets (id, floor_id, text, status, branch, attempts, created, updated) "
        "VALUES (2, ?, 'create a calorie calculator', 'review', 'agent/t-2', 1, ?, ?)", (fid, now, now))
+
+
+PLATFORM_DEPLOY_STEPS = [
+    {"name": "pull", "cmd": r"git -C C:\Users\ameer\dev\platform pull --ff-only"},
+    {"name": "migrate", "cmd": 'ssh ioeats-root "sudo -u ioeats /opt/ioeats/platform/ops/run.sh ingest.migrate"',
+     "when": "sql/"},
+    {"name": "deploy", "cmd": 'ssh ioeats-root "bash /opt/ioeats/platform/ops/deploy.sh"'},
+]
+
+
+def seed_platform_deploy_steps():
+    """Once: give floor 5 (platform) its hand-deploy steps, unless it already has some."""
+    if kv_get("seeded_deploy_steps_5"):
+        return
+    f = one("SELECT deploy_steps FROM floors WHERE id=5 AND name LIKE '%platform%'")
+    if not f:
+        return
+    if not f["deploy_steps"]:
+        ex("UPDATE floors SET deploy_steps=? WHERE id=5", (json.dumps(PLATFORM_DEPLOY_STEPS),))
+    kv_set("seeded_deploy_steps_5", True)
 
 
 def add_default_agents(floor_id):

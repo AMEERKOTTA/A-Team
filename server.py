@@ -104,6 +104,8 @@ def state(floor_id):
     floors = store.q("""SELECT f.*,
         (SELECT COUNT(*) FROM tickets t WHERE t.floor_id=f.id AND t.status NOT IN ('done','answered','backlog','delivered')) AS open_tickets
         FROM floors f ORDER BY f.id""")
+    for f in floors:   # the editable text form of the hand-deploy steps
+        f["deploy_steps_text"] = engine.format_deploy_steps(json.loads(f.get("deploy_steps") or "[]"))
     agents = store.q("""SELECT a.*, f.name AS floor_name,
         (SELECT COUNT(DISTINCT r.ticket_id) FROM runs r WHERE r.agent_id=a.id AND r.ok=1) AS tickets_worked,
         (SELECT COALESCE(SUM(input_tokens+output_tokens+cache_read+cache_write),0) FROM runs r WHERE r.agent_id=a.id) AS tokens,
@@ -359,6 +361,10 @@ class Handler(BaseHTTPRequestHandler):
             case ["api", "tickets", tid, "mark_done"]:      # a manual task you did yourself
                 now = time.time()
                 store.ex("UPDATE tickets SET status='done', updated=?, shipped_at=? WHERE id=? AND kind='manual'", (now, now, int(tid)))
+            case ["api", "tickets", tid, "mark_shipped"]:   # you ran the hand-deploy steps
+                now = time.time()
+                store.ex("UPDATE tickets SET status='done', updated=?, shipped_at=? WHERE id=? AND status='awaiting_hand_deploy'",
+                         (now, now, int(tid)))
             case ["api", "tickets", tid, "open"]:           # open a file a report delivered (or its folder)
                 engine.open_delivered(int(tid), int(d.get("index", 0)), bool(d.get("folder")))
             case ["api", "tickets", tid, "delete"]:
@@ -398,6 +404,9 @@ class Handler(BaseHTTPRequestHandler):
             case ["api", "floors", fid, "settings"]:
                 if "deploy_cmd" in d:
                     store.ex("UPDATE floors SET deploy_cmd=? WHERE id=?", ((d["deploy_cmd"] or "").strip() or None, int(fid)))
+                if "deploy_steps" in d:     # one "<name> <command> [when: <path>]" per line; "" = none
+                    steps = engine.parse_deploy_steps(d["deploy_steps"])
+                    store.ex("UPDATE floors SET deploy_steps=? WHERE id=?", (json.dumps(steps) if steps else None, int(fid)))
                 if "gh_account" in d:
                     store.ex("UPDATE floors SET gh_account=? WHERE id=?", (d["gh_account"] or None, int(fid)))
                 if "claude_account" in d:   # "" = follow the default account

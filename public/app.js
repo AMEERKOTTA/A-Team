@@ -225,7 +225,7 @@ const COLS = [
   { key: 'todo', title: 'Todo', color: 'var(--faint)', has: ['todo'] },
   { key: 'progress', title: 'In progress', color: 'var(--amber)', has: ['in_progress'] },
   { key: 'review', title: 'Review', color: 'var(--accent)', has: ['review', 'reviewing'] },
-  { key: 'deploy', title: 'Awaiting deploy', color: 'var(--green)', has: ['awaiting_deploy', 'deploying'] },
+  { key: 'deploy', title: 'Awaiting deploy', color: 'var(--green)', has: ['awaiting_deploy', 'deploying', 'awaiting_hand_deploy'] },
   { key: 'done', title: 'Done', color: 'var(--blue)', has: ['done', 'failed', 'delivered', 'blocked'] },
 ];
 
@@ -236,6 +236,14 @@ function deliveredFiles(t) {
     <button class="btn sm" data-openfolder="${t.id}:${i}">📂 Open folder</button></div>`).join('')}</div>` : '';
 }
 
+// merged, but the deploy is yours to run: the floor's steps in order, each with a copy button
+function handDeploySteps(t) {
+  const steps = JSON.parse(t.deploy_steps || '[]');
+  return `<ol class="hand-steps">${steps.map(s => `<li><span class="faint small">${esc(s.name)}</span>
+      <div class="hand-step"><code class="mono">${esc(s.cmd)}</code><button class="btn sm" data-copy="${esc(s.cmd)}" title="Copy">⧉</button></div></li>`).join('')}</ol>
+    <div class="act"><button class="btn green sm" data-shipped="${t.id}">✓ Mark shipped</button></div>`;
+}
+
 function ticketCard(t) {
   const agent = S.agents.find(a => a.id === t.agent_id);
   const working = agent?.busy?.ticket === t.id;
@@ -243,7 +251,7 @@ function ticketCard(t) {
   const label = manual ? (t.status === 'done' ? 'Done by you' : 'Manual · for you to do, not an agent') : {
     todo: t.attempts ? '↩ back to dev with notes' : report ? 'Waiting for a free agent' : 'Waiting for a free developer',
     in_progress: report ? 'Making the report' : 'Writing code', review: 'Waiting for a reviewer', reviewing: 'Reviewing',
-    awaiting_deploy: 'Approved · waiting for you', deploying: 'Deploying…', done: 'Shipped', failed: 'Failed · see activity log',
+    awaiting_deploy: 'Approved · waiting for you', deploying: 'Deploying…', awaiting_hand_deploy: 'Merged · run these', done: 'Shipped', failed: 'Failed · see activity log',
     delivered: 'Delivered', blocked: 'Blocked',
   }[t.status];
   const link = t.pr_url ? `<a href="${esc(t.pr_url)}" target="_blank">PR #${esc(t.pr_url.split('/').pop())}</a>`
@@ -266,6 +274,7 @@ function ticketCard(t) {
     ${t.status === 'delivered' ? deliveredFiles(t) + (t.result ? `<div class="result small">${esc(t.result)}</div>` : '') : ''}
     ${link ? `<div style="margin-top:6px;font-size:12px">${link}</div>` : ''}
     ${t.status === 'awaiting_deploy' ? `<div class="act"><button class="btn sm" data-preview="${t.id}">👁 Preview</button><button class="btn green sm" data-deploy="${t.id}">🚀 Deploy</button></div>` : ''}
+    ${t.status === 'awaiting_hand_deploy' ? handDeploySteps(t) : ''}
     ${['failed', 'blocked'].includes(t.status) ? `<div class="act"><button class="btn sm" data-retry="${t.id}">↻ Retry</button></div>` : ''}
     ${manual && t.status === 'todo' ? `<div class="act"><button class="btn green sm" data-markdone="${t.id}">✓ Mark done</button></div>` : ''}
   </div>`;
@@ -426,6 +435,8 @@ function renderBoard() {
   $$('[data-preview]').forEach(b => b.onclick = () => openPreview(+b.dataset.preview));
   $$('[data-retry]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.retry}/retry`, {}).then(refresh));
   $$('[data-markdone]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.markdone}/mark_done`, {}).then(refresh));
+  $$('[data-shipped]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.shipped}/mark_shipped`, {}).then(refresh));
+  $$('[data-copy]').forEach(b => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy).then(() => toast('Copied')));
   const openFile = (ref, folder) => { const [id, index] = ref.split(':').map(Number); api(`/api/tickets/${id}/open`, { index, folder }); };
   $$('[data-openfile]').forEach(a => a.onclick = e => { e.preventDefault(); openFile(a.dataset.openfile, false); });
   $$('[data-openfolder]').forEach(b => b.onclick = () => openFile(b.dataset.openfolder, true));
@@ -925,6 +936,10 @@ function renderSettings() {
       <div class="mono faint" style="margin-top:4px">${esc(f.path)}</div>
       <div class="deploy"><input class="input" id="dc-${f.id}" placeholder="Optional deploy command after merge, e.g. npm run deploy" value="${esc(f.deploy_cmd || '')}">
         <button class="btn sm" data-savedc="${f.id}">Save</button></div>
+      <details class="report-cfg" style="margin-top:8px"><summary class="small">🧾 Hand-deploy steps ${f.deploy_steps ? '<span class="pill ok">on</span>' : '<span class="pill">off</span>'}</summary>
+        <div class="faint small" style="margin:6px 0">After the merge, these show on the card for you to run. One per line: <span class="mono">name command</span>, optionally ending in <span class="mono">when: sql/</span> (only if the change touches that path). {repo} {branch} {sha} are filled in.</div>
+        <textarea class="input mono" id="ds-${f.id}" rows="4" spellcheck="false">${esc(f.deploy_steps_text || '')}</textarea>
+        <button class="btn sm" data-saveds="${f.id}" style="margin-top:6px">Save deploy steps</button></details>
       <details class="report-cfg" style="margin-top:8px"><summary class="small">📊 Report settings ${f.report_cfg ? '<span class="pill ok">on</span>' : '<span class="pill">off</span>'}</summary>
         <div class="faint small" style="margin:6px 0">JSON: output_dir, work_dir, extra_dirs, allowed_tools, preflight {tcp, message}, context_prompt. Kept in A Team, not in the repo. Empty = no report tasks.</div>
         <textarea class="input mono" id="rc-${f.id}" rows="10" spellcheck="false">${esc(f.report_cfg || '')}</textarea>
@@ -936,6 +951,7 @@ function renderSettings() {
   $$('[data-flacct]').forEach(s => s.onchange = () => api(`/api/floors/${s.dataset.flacct}/settings`, { gh_account: s.value })
     .then(() => { s.blur(); toast('Workspace will now use @' + s.value); refresh(); }));
   $$('[data-savedc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.savedc}/settings`, { deploy_cmd: $('#dc-' + b.dataset.savedc).value }).then(() => toast('Saved')));
+  $$('[data-saveds]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.saveds}/settings`, { deploy_steps: $('#ds-' + b.dataset.saveds).value }).then(() => { toast('Deploy steps saved'); refresh(); }));
   $$('[data-saverc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.saverc}/settings`, { report_cfg: $('#rc-' + b.dataset.saverc).value }).then(() => { toast('Report settings saved'); refresh(); }));
   $$('[data-rmfloor]').forEach(b => b.onclick = () => confirm('Remove this workspace, its agents and tickets from A Team? (The repo folder on disk is kept.)') && api(`/api/floors/${b.dataset.rmfloor}/remove`, {}).then(refresh));
 }
