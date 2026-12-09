@@ -933,9 +933,12 @@ function renderSettings() {
           <div class="avatar" style="background:${a.loggedIn ? '#d97757' : 'var(--faint)'}">${esc(initials(a.label))}</div>
           <div class="grow"><b>${esc(a.label)}</b> ${a.plan ? `<span class="pill">${esc(a.plan)}</span>` : ''} ${a.default ? '<span class="pill ok">default</span>' : ''}
             ${a.loggedIn ? '' : '<span class="pill bad">not signed in</span>'}
+            ${a.duplicate_of ? `<span class="pill bad">same login as ${esc(a.duplicate_of.label)}</span>` : ''}
             <div class="faint small">${a.loggedIn ? esc(a.email || 'signed in') : 'Press Sign in to connect this account'} · ${uses ? 'used by ' + uses : 'no workspaces'}
-              ${w5 ? ` · 5h ${Math.round(w5.utilization * 100)}%` : ''}${w7 ? ` · 7d ${Math.round(w7.utilization * 100)}%` : ''}</div></div>
-          ${a.default ? '' : `<button class="btn sm" data-cadefault="${a.id}">Make default</button>`}
+              ${w5 ? ` · 5h ${Math.round(w5.utilization * 100)}%` : ''}${w7 ? ` · 7d ${Math.round(w7.utilization * 100)}%` : ''}</div>
+            ${a.duplicate_of ? `<div class="small" style="color:var(--red);margin-top:3px">This is the same Claude login as ${esc(a.duplicate_of.label)}, so it adds no extra usage.
+              ${a.default ? `Make ${esc(a.duplicate_of.label)} the default, then remove this one.` : 'Remove this one.'}</div>` : ''}</div>
+          ${a.default || a.duplicate_of ? '' : `<button class="btn sm" data-cadefault="${a.id}">Make default</button>`}
           ${a.loggedIn ? `<button class="btn sm" data-caout="${a.id}">Sign out</button>` : `<button class="btn primary sm" data-cain="${a.id}">Sign in</button>`}
           ${a.builtin ? '' : `<button class="btn sm danger" data-carm="${a.id}">Remove</button>`}
         </div>`;
@@ -977,7 +980,7 @@ function renderSettings() {
         <span class="pill">branch: ${esc(f.main_branch)}</span>
         <select class="input" data-flclaude="${f.id}" title="Claude account this workspace's agents run as" style="width:auto;padding:2px 8px;font-size:12px">
           <option value="" ${!f.claude_account ? 'selected' : ''}>✳ default (${esc(CA.find(a => a.default)?.label || 'Main')})</option>
-          ${CA.map(a => `<option value="${esc(a.id)}" ${a.id === f.claude_account ? 'selected' : ''}>✳ ${esc(a.label)}${a.plan ? ' · ' + esc(a.plan) : ''}</option>`).join('')}
+          ${CA.filter(a => !a.duplicate_of || a.id === f.claude_account).map(a => `<option value="${esc(a.id)}" ${a.id === f.claude_account ? 'selected' : ''}>✳ ${esc(a.label)}${a.plan ? ' · ' + esc(a.plan) : ''}${a.duplicate_of ? ' · same login as ' + esc(a.duplicate_of.label) : ''}</option>`).join('')}
         </select>
         ${f.github ? `<select class="input" data-flacct="${f.id}" title="GitHub account this workspace pushes and opens PRs as" style="width:auto;padding:2px 8px;font-size:12px">
           ${(g.accounts || []).map(a => `<option value="${esc(a.login)}" ${a.login === f.gh_account ? 'selected' : ''}>as @${esc(a.login)}</option>`).join('')}

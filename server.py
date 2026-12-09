@@ -78,7 +78,7 @@ def claude_accounts():
                     "default": a["id"] == default, "loggedIn": st.get("loggedIn", False),
                     "email": st.get("email"), "plan": st.get("subscriptionType"),
                     "limits": store.kv_get(f"plan_limits:{a['id']}")})
-    return out
+    return engine.mark_duplicate_logins(out)
 
 
 def claude_account():
@@ -470,6 +470,8 @@ class Handler(BaseHTTPRequestHandler):
                 if "gh_account" in d:
                     store.ex("UPDATE floors SET gh_account=? WHERE id=?", (d["gh_account"] or None, int(fid)))
                 if "claude_account" in d:   # "" = follow the default account
+                    if d["claude_account"]:
+                        engine.refuse_duplicate_login(claude_accounts(), d["claude_account"])
                     store.ex("UPDATE floors SET claude_account=? WHERE id=?", (d["claude_account"] or None, int(fid)))
                 if "report_cfg" in d:       # JSON report settings; "" = no report tasks for this floor
                     raw = (d["report_cfg"] or "").strip()
@@ -509,6 +511,7 @@ class Handler(BaseHTTPRequestHandler):
                 subprocess.run(["claude", "auth", "logout"], capture_output=True, env=engine.claude_env(acct))
                 _cache.pop("claude:" + acct, None)
             case ["api", "claude", acct, "default"]:          # floors without their own choice use this
+                engine.refuse_duplicate_login(claude_accounts(), acct)
                 store.kv_set("claude_default", acct)
             case ["api", "claude", acct, "remove"]:
                 if acct == "main":

@@ -163,6 +163,32 @@ def claude_status(account_id):
         return {"loggedIn": False}
 
 
+def mark_duplicate_logins(accounts):
+    """Each Claude slot is a separate config folder, so the same email can be signed into two of them
+    (it happened: 'Main' and 'ameer.kotta@mbal.ae' were one login). That adds no usage - both draw from
+    one plan - and only confuses. The first slot with an email keeps it (Main first, then oldest);
+    later ones get duplicate_of = {id, label} of that slot."""
+    first = {}
+    for a in sorted(accounts, key=lambda a: not a.get("builtin")):   # stable: Main, then the rest in order
+        email = (a.get("email") or "").strip().lower() if a.get("loggedIn") else ""
+        a["duplicate_of"] = None
+        if not email:
+            continue
+        if email in first:
+            a["duplicate_of"] = {"id": first[email]["id"], "label": first[email]["label"]}
+        else:
+            first[email] = a
+    return accounts
+
+
+def refuse_duplicate_login(accounts, account_id):
+    """Raise if this slot is signed in with an email another slot already has (see mark_duplicate_logins)."""
+    a = next((x for x in mark_duplicate_logins(accounts) if x["id"] == account_id), None)
+    if a and a["duplicate_of"]:
+        raise ValueError(f"{a['label']} is the same login as {a['duplicate_of']['label']} ({a['email']}). "
+                         f"Use {a['duplicate_of']['label']}, and remove this one.")
+
+
 def add_claude_account(label):
     label = (label or "").strip()[:40]
     if not label:
