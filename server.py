@@ -35,13 +35,33 @@ PORT = 8000
 # Accounts: Claude (who the agents run as) and GitHub (for repos + PRs)
 # ----------------------------------------------------------------------------
 _cache = {}
+_refreshing = set()
+_cache_lock = threading.Lock()
 
 
 def cached(key, seconds, fn):
+    """fn() is slow (it runs claude / gh / git). Only the very first call waits for it. After that an
+    old value is returned at once while ONE background thread fetches a new one: the dashboard polls
+    every 1.5 s, and waiting here kept it blank for seconds (worse after a reboot, when every poll
+    ran the same check at the same time)."""
     hit = _cache.get(key)
-    if not hit or time.time() - hit[0] > seconds:
+    if not hit:
         _cache[key] = (time.time(), fn())
-    return _cache[key][1]
+        return _cache[key][1]
+    if time.time() - hit[0] > seconds:
+        with _cache_lock:
+            start = key not in _refreshing
+            _refreshing.add(key)
+        if start:
+            def refresh():
+                try:
+                    _cache[key] = (time.time(), fn())
+                except Exception:
+                    pass   # keep the old value; try again next time
+                finally:
+                    _refreshing.discard(key)
+            threading.Thread(target=refresh, daemon=True).start()
+    return hit[1]
 
 
 def claude_status(account_id):
@@ -557,6 +577,8 @@ if __name__ == "__main__":
     # only the copy that owns the port hands out work, so two copies can never grab the same tickets
     threading.Thread(target=engine.heartbeat,
                      args=(lambda acct: claude_status(acct).get("loggedIn", False),), daemon=True).start()
+    # fill the account caches now, so the first page load doesn't wait for claude / gh
+    threading.Thread(target=lambda: (claude_accounts(), github_account(), self_floor()), daemon=True).start()
     print(f"A Team running on http://localhost:{PORT}")
     store.kv_set("app_version", engine.app_version())
     httpd.serve_forever()
