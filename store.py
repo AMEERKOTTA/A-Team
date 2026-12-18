@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS runs (
     input_tokens  INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
     cache_read    INTEGER DEFAULT 0, cache_write   INTEGER DEFAULT 0,
     cost_usd      REAL DEFAULT 0,
-    ok            INTEGER
+    ok            INTEGER,
+    claude_account TEXT, session_id TEXT, cwd TEXT
 );
 CREATE TABLE IF NOT EXISTS logs (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -146,6 +147,10 @@ def init():
         rcols = [r[1] for r in _conn.execute("PRAGMA table_info(runs)")]
         if "claude_account" not in rcols:
             _conn.execute("ALTER TABLE runs ADD COLUMN claude_account TEXT")
+        if "session_id" not in rcols:   # the Claude Code session, so the owner can read or continue it
+            _conn.execute("ALTER TABLE runs ADD COLUMN session_id TEXT")
+        if "cwd" not in rcols:          # the folder it ran in (claude --resume looks up sessions by folder)
+            _conn.execute("ALTER TABLE runs ADD COLUMN cwd TEXT")
         if not _conn.execute("SELECT 1 FROM claude_accounts").fetchone():
             _conn.execute("INSERT INTO claude_accounts (id, label, config_dir, created) VALUES ('main', 'Main', NULL, ?)",
                           (time.time(),))
@@ -257,10 +262,24 @@ def log(ticket, kind, text, agent_id=None):
        (tid, fid, agent_id, time.time(), kind, text))
 
 
+# Called as on_status(ticket_id, old_status, new_status) whenever update_ticket changes a status.
+# The engine sets it (phone notifications); a failing callback never breaks an update.
+on_status = None
+
+
 def update_ticket(tid, **fields):
     fields["updated"] = time.time()
+    old = None
+    if "status" in fields and on_status:
+        r = one("SELECT status FROM tickets WHERE id=?", (tid,))
+        old = r["status"] if r else None
     sets = ", ".join(f"{k}=?" for k in fields)
     ex(f"UPDATE tickets SET {sets} WHERE id=?", (*fields.values(), tid))
+    if "status" in fields and on_status and old != fields["status"]:
+        try:
+            on_status(tid, old, fields["status"])
+        except Exception:
+            pass
 
 
 # A release ticket waits until every earlier task in its release is approved ('batched'):

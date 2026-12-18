@@ -158,6 +158,7 @@ def state(floor_id):
         "app_version": store.kv_get("app_version"),   # changes when A Team updates itself
         "floors": floors, "agents": agents, "tickets": tickets, "logs": logs, "messages": messages,
         "batches": batches,
+        "ntfy": {**engine.ntfy_config(), "all_events": {k: v[0] for k, v in engine.NTFY_EVENTS.items()}},
         "extras": store.extras(floor_id),   # skills / connectors of the selected floor only
         "claude":claude_account(), "claude_accounts": claude_accounts(), "github": github_account(),
         "floor_claude": engine.floor_claude(floor_id) if floor_id else engine.default_claude(),
@@ -290,6 +291,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(engine.changes(int(m.group(1))))
             except engine.StepError as e:
                 return self.send({"error": str(e)}, code=400)
+        # the Claude sessions behind a ticket, and one session's conversation (read from its .jsonl)
+        if m := re.fullmatch(r"/api/tickets/(\d+)/sessions", p):
+            t = store.one("SELECT * FROM tickets WHERE id=?", (int(m.group(1)),))
+            return self.send({"sessions": engine.ticket_sessions(t)}) if t else self.send({"error": "no such ticket"}, code=404)
+        if m := re.fullmatch(r"/api/tickets/(\d+)/sessions/([0-9a-f-]{36})", p):
+            t = store.one("SELECT * FROM tickets WHERE id=?", (int(m.group(1)),))
+            s = t and next((x for x in engine.ticket_sessions(t) if x["session_id"] == m.group(2)), None)
+            if not s:
+                return self.send({"error": "That session doesn't belong to this ticket"}, code=404)
+            f = engine.session_file(s["session_id"], s["account"] or "main")
+            return self.send({**s, "found": bool(f), "items": engine.read_session(f) if f else []})
         # a changed file as it was before / after a ticket, or a screenshot of that page
         if m := re.fullmatch(r"/api/tickets/(\d+)/(file|shot)/(before|after)/(.+)", p):
             tid, side, path = int(m.group(1)), m.group(3), unquote(m.group(4))
@@ -397,6 +409,29 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ids": engine.mark_shipped(int(tid), False, d.get("note") or "")}
             case ["api", "tickets", tid, "recheck"]:        # re-check your working clone for a hand deploy
                 engine.recheck_plan(int(tid))
+            case ["api", "tickets", tid, "sessions", sid, "open"]:   # continue it in a terminal (claude --resume)
+                t = store.one("SELECT * FROM tickets WHERE id=?", (int(tid),))
+                if not t:
+                    raise ValueError("No such ticket")
+                engine.open_session(t, sid)
+            case ["api", "ntfy"]:                                     # phone notifications: topic + which events
+                topic = (d.get("topic") or "").strip()
+                if topic and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", topic):
+                    raise ValueError("A topic is letters, numbers, - and _ only (max 64)")
+                server = (d.get("server") or "https://ntfy.sh").strip().rstrip("/")
+                if not re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", server):
+                    raise ValueError("The server must be a web address, e.g. https://ntfy.sh")
+                events = [e for e in (d.get("events") or []) if e in engine.NTFY_EVENTS]
+                store.kv_set("ntfy", {"server": server, "topic": topic, "events": events})
+            case ["api", "ntfy", "test"]:
+                cfg = engine.ntfy_config()
+                try:
+                    engine.ntfy_send("A Team · test", "Phone notifications work. You'll hear from A Team here.",
+                                     "tada", 3, cfg=cfg, wait=True)
+                except ValueError:
+                    raise
+                except Exception as e:
+                    raise ValueError(f"Couldn't reach {cfg['server']}: {e}")
             case ["api", "tickets", tid, "retry"]:
                 store.ex("UPDATE tickets SET status='todo', attempts=0 WHERE id=? AND status IN ('failed','blocked')", (int(tid),))
             case ["api", "tickets", tid, "promote"]:        # backlog -> todo: the team picks it up

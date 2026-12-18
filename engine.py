@@ -163,6 +163,186 @@ def claude_status(account_id):
         return {"loggedIn": False}
 
 
+# ----------------------------------------------------------------------------
+# Agent sessions: every agent run is a real Claude Code session. They run headless (claude -p), so
+# they have no window; these let the owner read one (live, too) or continue it in a terminal.
+# ----------------------------------------------------------------------------
+SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def account_dir(account_id):
+    a = store.one("SELECT config_dir FROM claude_accounts WHERE id=?", (account_id,))
+    return Path(a["config_dir"]) if a and a["config_dir"] else Path.home() / ".claude"
+
+
+def ticket_sessions(ticket):
+    """The Claude sessions behind a ticket, oldest first: one per agent run, plus the one running now."""
+    rows = store.q("""SELECT r.session_id, r.role, r.started, r.ok, r.cwd, r.claude_account AS account,
+                      a.name AS agent FROM runs r LEFT JOIN agents a ON a.id=r.agent_id
+                      WHERE r.ticket_id=? AND r.session_id IS NOT NULL ORDER BY r.id""", (ticket["id"],))
+    out, seen = [], set()
+    for r in rows:   # a dev resumes its session on a second attempt: same session, keep the latest run
+        if r["session_id"] in seen:
+            out = [x for x in out if x["session_id"] != r["session_id"]]
+        seen.add(r["session_id"])
+        out.append(dict(r, live=False))
+    if not out and ticket.get("session_id"):   # runs from before sessions were recorded
+        out.append({"session_id": ticket["session_id"], "role": "dev", "started": ticket.get("created"),
+                    "ok": 1, "cwd": str(worktree_path(ticket)), "account": floor_claude(ticket["floor_id"]),
+                    "agent": None, "live": False})
+    for aid, b in list(busy.items()):
+        if b.get("ticket") == ticket["id"] and b.get("session_id"):
+            out = [x for x in out if x["session_id"] != b["session_id"]]
+            a = store.one("SELECT name FROM agents WHERE id=?", (aid,))
+            out.append({"session_id": b["session_id"], "role": b.get("role"), "started": b.get("since"), "ok": None,
+                        "cwd": b.get("cwd"), "account": b.get("account"), "agent": a and a["name"], "live": True})
+    return out
+
+
+def session_file(session_id, account_id):
+    """The session's transcript: <account's config dir>/projects/<folder>/<id>.jsonl."""
+    if not SESSION_ID.match(session_id or ""):
+        raise ValueError("Not a session id")
+    for base in [account_dir(account_id)] + [account_dir(a["id"]) for a in claude_accounts()]:
+        hit = next((base / "projects").glob(f"*/{session_id}.jsonl"), None) if (base / "projects").is_dir() else None
+        if hit:
+            return hit
+    return None
+
+
+def _clip(text, n):
+    text = str(text or "")
+    return text if len(text) <= n else text[:n] + f"\n… ({len(text) - n:,} more characters)"
+
+
+def read_session(path):
+    """The conversation as items the dashboard can show: the prompt, Claude's words, each tool it used
+    and what came back. Thinking and bookkeeping lines are left out."""
+    items = []
+    for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            d = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if d.get("type") not in ("user", "assistant") or d.get("isSidechain"):
+            continue
+        content, ts = (d.get("message") or {}).get("content"), d.get("timestamp")
+        if isinstance(content, str):
+            items.append({"kind": "prompt" if d["type"] == "user" else "text", "text": _clip(content, 20000), "ts": ts})
+            continue
+        for c in content or []:
+            k = c.get("type")
+            if k == "text" and c.get("text", "").strip():
+                items.append({"kind": "prompt" if d["type"] == "user" else "text", "text": _clip(c["text"], 20000), "ts": ts})
+            elif k == "tool_use":
+                items.append({"kind": "tool", "name": c.get("name"), "text": _describe_tool(c.get("name"), c.get("input") or {}),
+                              "input": _clip(json.dumps(c.get("input") or {}, indent=1, ensure_ascii=False), 4000), "ts": ts})
+            elif k == "tool_result":
+                body = c.get("content")
+                if isinstance(body, list):
+                    body = "\n".join(x.get("text", "") for x in body if isinstance(x, dict))
+                items.append({"kind": "result", "error": bool(c.get("is_error")), "text": _clip(body, 3000), "ts": ts})
+    return items
+
+
+def open_session(ticket, session_id):
+    """Open a terminal that continues this session (claude --resume), as the account it ran as."""
+    s = next((x for x in ticket_sessions(ticket) if x["session_id"] == session_id), None)
+    if not s:
+        raise ValueError("That session doesn't belong to this ticket")
+    if s["live"]:
+        raise StepError("An agent is still working in this session. Read it here; open it once the agent is done.")
+    cwd = Path(s["cwd"] or "")
+    if not s["cwd"] or not cwd.is_dir():
+        raise StepError("The agent's folder is gone (its work was merged), so Claude can't continue this session. "
+                        "You can still read the whole conversation here.")
+    subprocess.Popen(["cmd", "/k", "claude", "--resume", session_id] if sys.platform == "win32"
+                     else ["claude", "--resume", session_id], cwd=str(cwd), env=claude_env(s["account"] or "main"),
+                     creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+
+
+# ----------------------------------------------------------------------------
+# Phone notifications through ntfy (https://ntfy.sh): subscribe to the topic in the ntfy app
+# ----------------------------------------------------------------------------
+NTFY_EVENTS = {   # status -> (what the phone says, tags, priority)
+    "awaiting_deploy":      ("approved, ready to deploy", "white_check_mark", 3),
+    "awaiting_hand_deploy": ("merged, run the deploy steps", "package", 3),
+    "done":                 ("shipped", "rocket", 2),
+    "failed":               ("failed", "x", 4),
+    "blocked":              ("blocked, needs you", "no_entry", 4),
+    "answered":             ("R&D answered", "speech_balloon", 3),
+    "delivered":            ("report delivered", "page_facing_up", 3),
+    "release_ready":        ("release ready to merge", "twisted_rightwards_arrows", 3),
+}
+
+
+def ntfy_config():
+    c = store.kv_get("ntfy") or {}
+    return {"server": (c.get("server") or "https://ntfy.sh").rstrip("/"), "topic": c.get("topic") or "",
+            "events": c.get("events") if isinstance(c.get("events"), list) else list(NTFY_EVENTS)}
+
+
+def ntfy_send(title, message, tags="", priority=3, cfg=None, wait=False):
+    """POST to the topic. In the background unless wait=True (the Test button wants to know)."""
+    cfg = cfg or ntfy_config()
+    if not cfg["topic"]:
+        if wait:
+            raise ValueError("Set a topic first")
+        return
+
+    def send():
+        import urllib.request
+        # JSON publishing (POST to the server root): titles in any language, no header encoding trouble
+        body = json.dumps({"topic": cfg["topic"], "title": title, "message": message or title,
+                           "tags": [t for t in tags.split(",") if t], "priority": priority}).encode("utf-8")
+        req = urllib.request.Request(cfg["server"], data=body, method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status
+    if wait:
+        return send()
+    threading.Thread(target=lambda: _quiet(send), daemon=True).start()
+
+
+def _quiet(fn):
+    try:
+        fn()
+    except Exception as e:
+        print("ntfy:", e)
+
+
+def ntfy_message(ticket, event):
+    """(title, message, tags, priority) for a ticket that reached `event`, or None if it isn't sent."""
+    if event not in NTFY_EVENTS or event not in ntfy_config()["events"]:
+        return None
+    what, tags, prio = NTFY_EVENTS[event]
+    floor = store.one("SELECT name FROM floors WHERE id=?", (ticket["floor_id"],))
+    ref = f"R-{ticket['batch_id']}" if event == "release_ready" else f"T-{ticket['id']}"
+    body = " ".join((ticket.get("text") or "").split())[:180]
+    if event in ("failed", "blocked") and ticket.get("feedback"):
+        body += "\n\n" + " ".join(ticket["feedback"].split())[:300]
+    return f"{floor['name'] if floor else 'A Team'} · {ref} {what}", body, tags, prio
+
+
+def notify_status(tid, old, new):
+    """store.on_status: a ticket changed status; tell the phone if it's one of the chosen events."""
+    t = store.one("SELECT * FROM tickets WHERE id=?", (tid,))
+    if not t:
+        return
+    if new == "batched" and t.get("batch_id") and release_info(t["batch_id"])["ready"]:
+        new = "release_ready"
+    if new == "done" and old == "deploying" and t.get("batch_id"):   # a release ships as one: say it once
+        first = store.one("SELECT MIN(id) AS i FROM tickets WHERE batch_id=? AND kind='task'", (t["batch_id"],))
+        if first and first["i"] != tid:
+            return
+    msg = ntfy_message(t, new)
+    if msg:
+        ntfy_send(*msg)
+
+
+store.on_status = notify_status
+
+
 def mark_duplicate_logins(accounts):
     """Each Claude slot is a separate config folder, so the same email can be signed into two of them
     (it happened: 'Main' and 'ameer.kotta@mbal.ae' were one login). That adds no usage - both draw from
@@ -277,6 +457,7 @@ def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None, ti
     agent = dict(agent, role=role)
     meta = meta if meta is not None else {}
     meta["account"] = acct
+    meta["cwd"] = str(cwd)
 
     started = time.time()
     p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=claude_env(acct),
@@ -303,7 +484,7 @@ def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None, ti
     p.wait()
     if timed_out.is_set():
         raise StepError(f"Claude ran longer than {timeout / 60:g} min and was stopped")
-    return _record_run(ticket, agent, result, model, started, other, acct)
+    return _record_run(ticket, agent, result, model, started, other, acct, meta)
 
 
 def _kill_tree(p):
@@ -325,6 +506,10 @@ def _read_stream(p, ticket, agent, model, other, meta):
         t = ev.get("type")
         if ev.get("session_id"):
             meta["session_id"] = ev["session_id"]
+            b = busy.get(agent["id"])
+            if b is not None and b.get("session_id") != ev["session_id"]:   # the card's 💬 Session can show it live
+                b.update(session_id=ev["session_id"], account=meta.get("account"), cwd=meta.get("cwd"),
+                         role=agent["role"])
         if t == "system" and ev.get("subtype") == "init":
             model = ev.get("model", model)
         elif t == "assistant":
@@ -342,19 +527,26 @@ def _read_stream(p, ticket, agent, model, other, meta):
     return result, model
 
 
-def _record_run(ticket, agent, result, model, started, other, acct):
+def _record_run(ticket, agent, result, model, started, other, acct, meta=None):
+    meta = meta or {}
     if result is None:
+        if meta.get("session_id"):   # it still left a session worth reading (why did it stop?)
+            store.ex("""INSERT INTO runs (ticket_id, agent_id, floor_id, role, model, claude_account, started,
+                        duration_ms, ok, session_id, cwd) VALUES (?,?,?,?,?,?,?,?,0,?,?)""",
+                     (ticket["id"], agent["id"], ticket["floor_id"], agent["role"], model, acct, started,
+                      int((time.time() - started) * 1000), meta["session_id"], meta.get("cwd")))
         raise StepError("Claude gave no result: " + " ".join(other)[-600:])
 
     u = result.get("usage") or {}
     store.ex("""INSERT INTO runs (ticket_id, agent_id, floor_id, role, model, claude_account, started, duration_ms,
-                input_tokens, output_tokens, cache_read, cache_write, cost_usd, ok)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                input_tokens, output_tokens, cache_read, cache_write, cost_usd, ok, session_id, cwd)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
              (ticket["id"], agent["id"], ticket["floor_id"], agent["role"], model, acct, started,
               result.get("duration_ms") or int((time.time() - started) * 1000),
               u.get("input_tokens", 0), u.get("output_tokens", 0),
               u.get("cache_read_input_tokens", 0), u.get("cache_creation_input_tokens", 0),
-              result.get("total_cost_usd") or 0, 0 if result.get("is_error") else 1))
+              result.get("total_cost_usd") or 0, 0 if result.get("is_error") else 1,
+              meta.get("session_id") or result.get("session_id"), meta.get("cwd")))
     if result.get("is_error"):
         raise StepError("Claude error: " + str(result.get("result"))[:600])
     return (result.get("result") or "").strip()

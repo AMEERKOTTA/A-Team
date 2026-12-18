@@ -456,3 +456,17 @@ table.t .num { text-align: right; font-variant-numeric: tabular-nums; }
 .pill.rel { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
 .rel-toggle { display: flex; align-items: center; gap: 6px; margin: 6px 0 2px; cursor: pointer; }
 .rel-toggle[hidden] { display: none; }
+
+/* sessions: an agent's Claude Code conversation (💬 on a ticket card) */
+.tcard .ss-btn { margin-top: 8px; }
+.ss-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.ss-tabs:empty { display: none; }
+.ss-tab { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 9px; padding: 5px 10px; font: inherit; font-size: 12px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.ss-tab.on { border-color: var(--accent); background: var(--accent-soft); }
+#ss-body { display: flex; flex-direction: column; gap: 6px; }
+#ss-body pre { white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; padding: 8px 10px; background: var(--log-bg); border-radius: 8px; font-size: 12px; max-height: 360px; overflow: auto; }
+.ss-text { white-space: pre-wrap; line-height: 1.5; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 8px 8px 0; }
+.ss-prompt summary, .ss-tool summary, .ss-result summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 2px 0; }
+.ss-tool summary .mono { color: var(--blue); font-weight: 600; margin-right: 4px; }
+.ss-result { margin-left: 18px; }
+.ss-result.err summary { color: var(--red); }

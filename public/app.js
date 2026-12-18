@@ -273,6 +273,7 @@ function ticketCard(t) {
     </div>
     ${t.agent_name && t.status !== 'todo' && !manual ? `<div class="faint small" style="margin-top:4px">${label}</div>` : ''}
     ${working ? `<div class="doing">● ${esc(agent.busy.activity)}</div>` : ''}
+    ${!manual && (t.tokens || working || t.session_id) ? `<button class="btn sm ss-btn" data-sessions="${t.id}" title="The agents' Claude Code sessions for this ticket">💬 ${working ? 'Watch live' : 'Sessions'}</button>` : ''}
     ${t.feedback && ['todo', 'failed', 'blocked'].includes(t.status) ? `<div class="fb ${t.status === 'blocked' ? 'blocked' : ''}">${esc(t.feedback)}</div>` : ''}
     ${t.status === 'delivered' ? deliveredFiles(t) + (t.result ? `<div class="result small">${esc(t.result)}</div>` : '') : ''}
     ${link ? `<div style="margin-top:6px;font-size:12px">${link}</div>` : ''}
@@ -484,6 +485,7 @@ function renderBoard() {
   });
   $$('[data-recheck]').forEach(b => b.onclick = () => { b.disabled = true; api(`/api/tickets/${b.dataset.recheck}/recheck`, {}).then(() => { toast('Checked your clone'); refresh(); }); });
   $$('[data-preview]').forEach(b => b.onclick = () => openPreview(+b.dataset.preview));
+  $$('[data-sessions]').forEach(b => b.onclick = () => openSessions(+b.dataset.sessions));
   $$('[data-retry]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.retry}/retry`, {}).then(refresh));
   $$('[data-markdone]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.markdone}/mark_done`, {}).then(refresh));
   const openFile = (ref, folder) => { const [id, index] = ref.split(':').map(Number); api(`/api/tickets/${id}/open`, { index, folder }); };
@@ -553,6 +555,107 @@ function shotsHTML(id, c) {
 $('#pv-close').onclick =() => $('#preview').hidden = true;
 $('#preview').onclick = e => { if (e.target.id === 'preview') e.target.hidden = true; };
 document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#preview').hidden = true; });
+
+// ---------- phone notifications (ntfy) ----------
+// Anyone who knows a topic's name can read it, so the suggested one is long and random.
+function ntfySuggestion() {
+  let s = localStorage.getItem('ntfySuggest');
+  if (!s) {
+    const a = new Uint8Array(8); crypto.getRandomValues(a);
+    s = 'ateam-' + [...a].map(b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
+    localStorage.setItem('ntfySuggest', s);
+  }
+  return s;
+}
+function renderNtfy() {
+  const n = S.ntfy || { topic: '', server: 'https://ntfy.sh', events: [], all_events: {} };
+  const topic = n.topic || ntfySuggestion();
+  setHTML($('#ntfy-card'), `
+    <div style="display:flex;gap:14px;align-items:flex-start">
+      <div class="ico" style="width:42px;height:42px;border-radius:11px;display:grid;place-items:center;font-size:20px;background:#317f6f;color:#fff">📱</div>
+      <div style="flex:1;min-width:0">
+        <h3>ntfy ${n.topic ? '<span class="pill ok">on</span>' : '<span class="pill">off</span>'}</h3>
+        <ol class="muted small" style="margin:6px 0 10px;padding-left:18px;line-height:1.7">
+          <li>Install <b>ntfy</b> on your phone (App Store / Play Store).</li>
+          <li>Tap <b>+</b> and subscribe to the topic <b class="mono">${esc(topic)}</b>${n.server !== 'https://ntfy.sh' ? ` on <span class="mono">${esc(n.server)}</span>` : ''}.</li>
+          <li>Press <b>Save</b>, then <b>Send test</b>.</li></ol>
+        <div class="faint small" style="margin-bottom:8px">Anyone who knows the topic name can read these messages, so keep it long and random. The ticket text is sent through ${esc(n.server.replace(/^https?:\/\//, ''))}.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input class="input mono" id="ntfy-topic" value="${esc(topic)}" style="flex:1;min-width:220px" placeholder="topic name">
+          <input class="input mono" id="ntfy-server" value="${esc(n.server)}" style="width:200px" title="Leave as https://ntfy.sh unless you run your own ntfy server">
+        </div>
+        <div style="display:flex;gap:6px 14px;flex-wrap:wrap;margin:10px 0" id="ntfy-events">
+          ${Object.entries(n.all_events || {}).map(([k, label]) => `<label class="small"><input type="checkbox" value="${k}" ${n.events.includes(k) || !n.topic ? 'checked' : ''}> ${esc(label)}</label>`).join('')}
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn primary sm" id="ntfy-save">Save</button>
+          <button class="btn sm" id="ntfy-test" ${n.topic ? '' : 'disabled title="Save a topic first"'}>Send test</button>
+          ${n.topic ? '<button class="btn sm danger" id="ntfy-off">Turn off</button>' : ''}
+        </div>
+      </div>
+    </div>`);
+  const save = topic => api('/api/ntfy', { topic, server: $('#ntfy-server').value,
+    events: [...$$('#ntfy-events input:checked')].map(i => i.value) });
+  $('#ntfy-save').onclick = () => save($('#ntfy-topic').value.trim()).then(() => { toast('Saved. Press Send test.'); refresh(); });
+  $('#ntfy-test').onclick = () => api('/api/ntfy/test', {}).then(() => toast('Sent. Check your phone.'));
+  if ($('#ntfy-off')) $('#ntfy-off').onclick = () => save('').then(() => { toast('Phone notifications are off'); refresh(); });
+}
+
+// ---------- sessions: the agents' Claude Code conversations behind a ticket ----------
+// Agents run Claude Code headless (claude -p), so there's no window. This reads each session's saved
+// transcript: the prompt, what Claude said, every tool it used and what came back. Live ones refresh.
+const SS = { tid: null, sid: null, timer: null, list: [] };
+async function openSessions(tid) {
+  Object.assign(SS, { tid, sid: null, list: [] });
+  const t = S.tickets.find(x => x.id === tid);
+  $('#sess').hidden = false;
+  setHTML($('#ss-title'), `💬 T-${tid} · ${esc((t?.text || '').slice(0, 70))}`);
+  setHTML($('#ss-tabs'), ''); setHTML($('#ss-body'), '<div class="faint">Loading sessions…</div>');
+  await loadSessionList();
+  clearInterval(SS.timer);
+  SS.timer = setInterval(() => { if (!$('#sess').hidden) loadSessionList(); }, 3000);
+}
+async function loadSessionList() {
+  const r = await api(`/api/tickets/${SS.tid}/sessions`).catch(() => null);
+  if (!r) return;
+  SS.list = r.sessions;
+  if (!SS.list.length) {
+    setHTML($('#ss-tabs'), '');
+    setHTML($('#ss-body'), '<div class="faint">No session yet. It appears here a few seconds after an agent starts.</div>');
+    $('#ss-open').hidden = true; $('#ss-foot').textContent = ''; return;
+  }
+  if (!SS.sid || !SS.list.some(s => s.session_id === SS.sid)) SS.sid = SS.list.at(-1).session_id;   // newest
+  const ROLE = { dev: '🛠 Dev', reviewer: '🔍 Review', ask: '💬 R&D' };
+  setHTML($('#ss-tabs'), SS.list.map(s => `<button class="ss-tab ${s.session_id === SS.sid ? 'on' : ''}" data-sid="${s.session_id}">
+    ${ROLE[s.role] || esc(s.role || 'Agent')}${s.agent ? ' · ' + esc(s.agent) : ''} <span class="faint">${s.started ? fmtTime(s.started) : ''}</span>
+    ${s.live ? '<span class="pill ok">● live</span>' : s.ok === 0 ? '<span class="pill bad">stopped</span>' : ''}</button>`).join(''));
+  $$('#ss-tabs [data-sid]').forEach(b => b.onclick = () => { SS.sid = b.dataset.sid; loadSessionList(); });
+  await loadSession();
+}
+async function loadSession() {
+  const sid = SS.sid, r = await api(`/api/tickets/${SS.tid}/sessions/${sid}`).catch(() => null);
+  if (!r || sid !== SS.sid || $('#sess').hidden) return;
+  const acct = (S.claude_accounts || []).find(a => a.id === (r.account || 'main'));
+  $('#ss-foot').textContent = `Claude account: ${acct?.label || r.account || 'Main'}${acct?.email ? ' (' + acct.email + ')' : ''} · session ${sid.slice(0, 8)}`;
+  $('#ss-open').hidden = false;
+  $('#ss-open').disabled = r.live;
+  $('#ss-open').title = r.live ? 'An agent is still working in it. Open it once the agent is done.' : 'Opens a terminal running claude --resume, as the account the agent used';
+  $('#ss-open').onclick = () => api(`/api/tickets/${SS.tid}/sessions/${sid}/open`, {}).then(() => toast('Opened in a terminal'));
+  if (!r.found) return setHTML($('#ss-body'), `<div class="faint">This session's transcript isn't on this computer any more.</div>`);
+  const body = $('#ss-body'), stick = body.scrollTop + body.clientHeight >= body.scrollHeight - 40;
+  const opened = new Set([...body.querySelectorAll('details')].map((d, i) => d.open ? i : -1));   // survive the refresh
+  setHTML(body, r.items.map(i => {
+    if (i.kind === 'prompt') return `<details class="ss-prompt"><summary>📋 Task given to the agent</summary><pre>${esc(i.text)}</pre></details>`;
+    if (i.kind === 'text') return `<div class="ss-text">${esc(i.text)}</div>`;
+    if (i.kind === 'tool') return `<details class="ss-tool"><summary><span class="mono">${esc(i.name)}</span> ${esc(i.text)}</summary><pre>${esc(i.input)}</pre></details>`;
+    return `<details class="ss-result ${i.error ? 'err' : ''}"><summary>${i.error ? '✗ error' : '↳ result'}</summary><pre>${esc(i.text)}</pre></details>`;
+  }).join('') + (r.live ? '<div class="doing">● working…</div>' : ''));
+  body.querySelectorAll('details').forEach((d, i) => { if (opened.has(i)) d.open = true; });
+  if (stick) body.scrollTop = body.scrollHeight;
+}
+$('#ss-close').onclick = () => { $('#sess').hidden = true; clearInterval(SS.timer); };
+$('#sess').onclick = e => { if (e.target.id === 'sess') { e.target.hidden = true; clearInterval(SS.timer); } };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { $('#sess').hidden = true; clearInterval(SS.timer); } });
 
 // ---------- timeline + later (below the board) ----------
 const dayStart = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000;
@@ -957,6 +1060,7 @@ function renderSettings() {
           <button class="btn sm danger" data-ghout="${esc(a.login)}" title="Sign this account out of this computer">Remove</button>
         </div>`).join('') || '<div class="empty">No GitHub account connected yet</div>'}
     </div>`);
+  renderNtfy();
   $$('[data-cadefault]').forEach(b => b.onclick = () => api(`/api/claude/${b.dataset.cadefault}/default`, {}).then(() => { toast('Default Claude account changed'); refresh(); }));
   $$('[data-cain]').forEach(b => b.onclick = () => api(`/api/claude/${b.dataset.cain}/login`, {}).then(() => toast('Login window opened. Sign in to THIS account in your browser.')));
   $$('[data-caout]').forEach(b => b.onclick = () => confirm('Sign this Claude account out? Workspaces using it pause until you sign in again.') &&

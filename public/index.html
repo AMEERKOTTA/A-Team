@@ -198,6 +198,9 @@
       <div class="section-title"><h2>Accounts</h2></div>
       <div class="two" id="accounts"></div>
 
+      <div class="section-title"><h2>Phone notifications</h2><span class="muted small">Through the free ntfy app: approvals, failures, merges and answers reach your phone.</span></div>
+      <div class="card card-pad" id="ntfy-card"></div>
+
       <div class="section-title"><h2>Workspaces</h2><span class="muted small">Each workspace is one project (git repo) with its own agents.</span></div>
       <div class="card" id="floor-settings"></div>
 
@@ -261,6 +264,16 @@
     <div class="pv-body" id="pv-body"></div>
     <div class="pop-foot"><span class="faint small">Check the changes, then ship them to the main branch.</span>
       <button class="btn green" id="pv-deploy">🚀 Deploy</button></div>
+  </div>
+</div>
+<!-- the Claude Code sessions behind a ticket: read the conversation (live while an agent works), or continue it -->
+<div class="pv-back" id="sess" hidden>
+  <div class="card pv-panel">
+    <div class="pop-head"><b id="ss-title"></b><button class="icon-btn" id="ss-close" title="Close (Esc)">×</button></div>
+    <div class="ss-tabs" id="ss-tabs"></div>
+    <div class="pv-body" id="ss-body"></div>
+    <div class="pop-foot"><span class="faint small" id="ss-foot"></span>
+      <button class="btn" id="ss-open" title="Opens a terminal running claude --resume, as the account the agent used">⌨ Continue in terminal</button></div>
   </div>
 </div>
 <div class="toasts" id="toasts"></div>
