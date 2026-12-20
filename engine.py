@@ -482,6 +482,17 @@ def run_claude(ticket, agent, prompt, cwd, role=None, resume=None, meta=None, ti
             _kill_tree(p)      # never leave an orphan Claude running if something broke
     p.wait()
     if timed_out.is_set():
+        # Keep the session: the dev's half-done edits stay in the worktree, and ↻ Retry resumes this
+        # session (dev_job reads tickets.session_id) so the agent remembers what it was doing.
+        # Only a developer's: a reviewer's session must never become the session a retry resumes.
+        sid = meta.get("session_id")
+        if sid:
+            try:
+                _record_run(ticket, agent, None, model, started, other, acct, meta)
+            except Exception:
+                pass
+            if role == "dev" and ticket.get("id"):
+                update_ticket(ticket["id"], session_id=sid)
         raise StepError(f"Claude ran longer than {timeout / 60:g} min and was stopped")
     return _record_run(ticket, agent, result, model, started, other, acct, meta)
 

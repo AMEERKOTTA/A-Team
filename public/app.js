@@ -221,7 +221,9 @@ function renderTopbar() {
 }
 
 // ---------- BOARD ----------
+// Later (parked) shows only when something is parked, so the usual five columns stay as wide as ever.
 const COLS = [
+  { key: 'later', title: 'Later', color: 'var(--faint)', has: ['backlog'], optional: true },
   { key: 'todo', title: 'Todo', color: 'var(--faint)', has: ['todo'] },
   { key: 'progress', title: 'In progress', color: 'var(--amber)', has: ['in_progress'] },
   { key: 'review', title: 'Review', color: 'var(--accent)', has: ['review', 'reviewing'] },
@@ -245,6 +247,7 @@ function ticketCard(t) {
     in_progress: report ? 'Making the report' : 'Writing code', review: 'Waiting for a reviewer', reviewing: 'Reviewing',
     awaiting_deploy: 'Approved · waiting for you', deploying: 'Deploying…', done: 'Shipped', failed: 'Failed · see activity log',
     awaiting_hand_deploy: 'Merged · run these', delivered: 'Delivered', blocked: 'Blocked',
+    backlog: 'Parked · agents won\'t start it yet',
   }[t.status];
   // a release (📦 R-n): its tickets run one after another on one branch and ship together
   const rel = t.batch_id ? (S.batches || []).find(b => b.id === t.batch_id) : null;
@@ -265,7 +268,7 @@ function ticketCard(t) {
   const statusPill = t.status === 'delivered' ? '<span class="pill tests ok">✓ Delivered</span>' : t.status === 'blocked' ? '<span class="pill tests bad">⛔ Blocked</span>' : '';
   return `<div class="tcard ${['failed', 'blocked'].includes(t.status) ? 'failed' : ''} ${working ? 'working' : ''}">
     <div class="tid">T-${t.id} ${t.batch_id ? `<span class="pill rel" title="Release R-${t.batch_id}: ships together with its other tickets, in one merge">📦 R-${t.batch_id}</span>` : ''}${kindPill}${statusPill}${t.attempts > 1 ? `<span class="pill warn">attempt ${t.attempts}</span>` : ''}${tests}
-      ${['todo', 'failed', 'done', 'delivered', 'blocked'].includes(t.status) ? `<button class="icon-btn x" title="Remove" data-del="${t.id}">×</button>` : ''}</div>
+      ${['backlog', 'todo', 'failed', 'done', 'delivered', 'blocked'].includes(t.status) ? `<button class="icon-btn x" title="Remove" data-del="${t.id}">×</button>` : ''}</div>
     <div class="text">${escT(t.text)}</div>
     <div class="meta">
       ${t.agent_name && t.status !== 'todo' && !manual ? `<span class="who">${avatar(t.agent_name, 'sm')}${esc(t.agent_name)}</span>` : `<span>${label}</span>`}
@@ -284,6 +287,7 @@ function ticketCard(t) {
     ${relLast ? `<div class="act"><button class="btn sm" data-preview="${t.id}" title="The whole release's changes">👁 Preview</button><button class="btn green sm" data-release="${t.batch_id}"
       title="${manualFloor ? 'One PR, one merge into main for all of them. Then ONE list of deploy steps.' : 'One PR, one merge, one deploy for all of them.'}">${manualFloor ? '🔀 Merge' : '🚀 Release'} R-${t.batch_id} (${relTasks.length})</button></div>` : ''}
     ${['failed', 'blocked'].includes(t.status) ? `<div class="act"><button class="btn sm" data-retry="${t.id}">↻ Retry</button></div>` : ''}
+    ${t.status === 'backlog' ? `<div class="act"><button class="btn sm" data-promote="${t.id}" title="Move to Todo so a developer picks it up">→ Todo</button></div>` : ''}
     ${manual && t.status === 'todo' ? `<div class="act"><button class="btn green sm" data-markdone="${t.id}">✓ Mark done</button></div>` : ''}  </div>`;
 }
 
@@ -439,7 +443,8 @@ function renderBoard() {
   // finished tickets only stay on the board for the day they finished (history lives in Timeline)
   const today = dayStart();
   const groups = COLS.map(c => ({ ...c, ts: S.tickets.filter(t => t.kind !== 'ask' && c.has.includes(t.status)
-    && !(['done', 'failed', 'delivered'].includes(t.status) && t.updated < today)) }));
+    && !(['done', 'failed', 'delivered'].includes(t.status) && t.updated < today)) }))
+    .filter(g => !g.optional || g.ts.length);
   const total = groups.reduce((n, g) => n + g.ts.length, 0);
   // several approved tickets: ship them all with one click (deployed one after another)
   const ready = S.tickets.filter(t => t.kind !== 'ask' && t.status === 'awaiting_deploy').map(t => t.id);
@@ -449,6 +454,7 @@ function renderBoard() {
   $('#board-total').textContent = `${total} ticket${total === 1 ? '' : 's'} on the board today`;
   $$('#board-layout [data-board]').forEach(b => b.classList.toggle('on', b.dataset.board === boardLayout));
   $('#board').className = 'board ' + boardLayout;
+  $('#board').style.setProperty('--cols', groups.length);
   // grid: kanban columns; list: one stacked list grouped by status
   setHTML($('#board'), boardLayout === 'list'
     ? (groups.filter(g => g.ts.length).map(g => `<div class="lgroup" style="--c:${g.color}"><div class="col-head"><span class="dot" style="background:${g.color}"></span>${g.title}<span class="n">${g.ts.length}</span>${deployAll(g)}</div>
@@ -486,6 +492,7 @@ function renderBoard() {
   $$('[data-recheck]').forEach(b => b.onclick = () => { b.disabled = true; api(`/api/tickets/${b.dataset.recheck}/recheck`, {}).then(() => { toast('Checked your clone'); refresh(); }); });
   $$('[data-preview]').forEach(b => b.onclick = () => openPreview(+b.dataset.preview));
   $$('[data-sessions]').forEach(b => b.onclick = () => openSessions(+b.dataset.sessions));
+  $$('#board [data-promote]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.promote}/promote`, {}).then(() => { toast('Moved to Todo'); refresh(); }));
   $$('[data-retry]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.retry}/retry`, {}).then(refresh));
   $$('[data-markdone]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.markdone}/mark_done`, {}).then(refresh));
   const openFile = (ref, folder) => { const [id, index] = ref.split(':').map(Number); api(`/api/tickets/${id}/open`, { index, folder }); };
@@ -694,7 +701,7 @@ function renderLater() {
   setHTML($('#later-list'), later.map(t => `<div class="later-item"><div class="grow"><span class="faint">T-${t.id}</span> ${escT(t.text)}</div>
     <button class="btn sm" data-promote="${t.id}" title="Move to Todo so a developer picks it up">→ Todo</button>
     <button class="icon-btn x" title="Remove" data-del="${t.id}">×</button></div>`).join('') || '<div class="empty">No ideas parked yet</div>');
-  $$('[data-promote]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.promote}/promote`, {}).then(() => { toast('Moved to Todo'); refresh(); }));
+  $$('#later-list [data-promote]').forEach(b => b.onclick = () => api(`/api/tickets/${b.dataset.promote}/promote`, {}).then(() => { toast('Moved to Todo'); refresh(); }));
   $$('#later-list [data-del]').forEach(b => b.onclick = () => confirm('Remove this idea?') && api(`/api/tickets/${b.dataset.del}/delete`, {}).then(refresh));
 }
 

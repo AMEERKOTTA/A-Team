@@ -204,7 +204,7 @@ body[data-view="ask"] .fab, body[data-view="ask"] .composer-pop { display: none;
 .board-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .board-seg { margin-left: auto; }
 .board-seg button { flex: none; padding: 4px 12px; }
-.board { display: grid; grid-template-columns: repeat(5, minmax(150px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 6px; }
+.board { display: grid; grid-template-columns: repeat(var(--cols, 5), minmax(150px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 6px; }
 .col { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; min-height: 420px; display: flex; flex-direction: column; max-height: calc(100vh - 200px); }
 /* list: one stacked list grouped by status, cards become wide rows */
 .board.list { display: flex; flex-direction: column; gap: 14px; }
