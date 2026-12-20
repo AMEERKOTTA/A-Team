@@ -691,11 +691,51 @@ def save_test_result(ticket, wt, passed, summary, files):
     update_ticket(ticket["id"], tests=status, tests_note=note)
 
 
+# git's automatic housekeeping (gc --auto, maintenance) runs at the end of a rebase and prunes old
+# .git/worktrees/* folders. In OneDrive those are often locked or read-only, the prune fails, and
+# `rebase --continue` reports failure after doing its work - leaving the worktree half rebased
+# (T-178). Rebases never need housekeeping, so it is switched off for them.
+GIT_NO_HOUSEKEEPING = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"]
+
+
+def git_rebase(wt, *args, env=None):
+    return subprocess.run(["git", *GIT_NO_HOUSEKEEPING, "rebase", *args], cwd=wt, capture_output=True,
+                          text=True, encoding="utf-8", errors="replace", env=env)
+
+
+def _git_dir(wt):
+    d = Path(subprocess.run(["git", "rev-parse", "--git-dir"], cwd=wt, capture_output=True,
+                            text=True, encoding="utf-8", errors="replace").stdout.strip() or ".git")
+    return d if d.is_absolute() else Path(wt) / d
+
+
+def clear_stuck_rebase(wt):
+    """A rebase left half done (a crash, a failed --continue, a killed agent) makes every later
+    `git rebase` fail with "already a rebase-merge directory", so Retry can never work. Abort it -
+    the branch goes back to where it was before that rebase, and the next rebase starts clean.
+    If git cannot remove its own state folder (OneDrive marks it read-only), remove it here.
+    Returns True when there was one to clear."""
+    gd = _git_dir(wt)
+    state = [gd / "rebase-merge", gd / "rebase-apply"]
+    if not any(d.exists() for d in state):
+        return False
+    git_rebase(wt, "--abort")
+    if any(d.exists() for d in state):
+        git_rebase(wt, "--quit")
+    for d in state:
+        if d.exists():
+            shutil.rmtree(d, onerror=lambda fn, path, _: (os.chmod(path, 0o700), fn(path)))
+    (gd / "REBASE_HEAD").unlink(missing_ok=True)
+    return True
+
+
 def rebase_on_main(floor, ticket, wt, agent_id=None, keep_conflict=False):
     """Rebase the ticket branch onto main. Returns None if fine, or the conflict output.
     If the branch moved and the floor is on GitHub, force-push it so the PR matches.
     keep_conflict: squash the branch to one commit first and, on conflict, leave the rebase
     stopped with the markers in place and return the list of conflicted files instead."""
+    if clear_stuck_rebase(wt):
+        log(ticket, "info", "Cleared a rebase an earlier attempt left half done", agent_id)
     before = sh(["git", "rev-parse", "HEAD"], wt, show=False)
     base = floor["main_branch"]
     if floor["github"]:
@@ -707,19 +747,26 @@ def rebase_on_main(floor, ticket, wt, agent_id=None, keep_conflict=False):
             sh(["git", "reset", "--soft", fork], wt, show=False)
             sh(["git", "commit", "-m", f"T-{ticket['id']}: {ticket['text'][:60]}"], wt, show=False)
     log(ticket, "cmd", f"$ git rebase {base}", agent_id)
-    p = subprocess.run(["git", "rebase", base], cwd=wt, capture_output=True,
-                       text=True, encoding="utf-8", errors="replace")
+    p = git_rebase(wt, base)
     if p.returncode != 0:
         if keep_conflict:
             files = sh(["git", "diff", "--name-only", "--diff-filter=U"], wt, show=False).splitlines()
             if files:
                 return files
-        subprocess.run(["git", "rebase", "--abort"], cwd=wt, capture_output=True)
+        git_rebase(wt, "--abort")
         return (p.stdout + p.stderr).strip()[-4000:]
     if floor["github"] and sh(["git", "rev-parse", "HEAD"], wt, show=False) != before:
         sh(["git", "push", "--force-with-lease", "origin", ticket["branch"]], wt, ticket, agent_id,
            account=floor["gh_account"])
     return None
+
+
+def commits_ahead(floor, wt):
+    """How many commits the worktree's branch has that main does not (0 if git can't tell)."""
+    base = f"origin/{floor['main_branch']}" if floor["github"] else floor["main_branch"]
+    p = subprocess.run(["git", "rev-list", "--count", f"{base}..HEAD"], cwd=wt, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace")
+    return int(p.stdout.strip()) if p.returncode == 0 and p.stdout.strip().isdigit() else 0
 
 
 def send_back_conflict(ticket, conflict, agent_id=None):
@@ -844,16 +891,18 @@ def dev_job(agent, ticket):
             left = [f for f in conflicted if (Path(wt) / f).is_file()
                     and "<<<<<<< " in (Path(wt) / f).read_text(encoding="utf-8", errors="replace")]
             if left:
-                subprocess.run(["git", "rebase", "--abort"], cwd=wt, capture_output=True)
+                git_rebase(wt, "--abort")
                 raise StepError("Conflict markers still left in: " + ", ".join(left))
-            p = subprocess.run(["git", "rebase", "--continue"], cwd=wt, capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", env={**os.environ, "GIT_EDITOR": "true"})
+            p = git_rebase(wt, "--continue", env={**os.environ, "GIT_EDITOR": "true"})
             if p.returncode != 0:
-                subprocess.run(["git", "rebase", "--abort"], cwd=wt, capture_output=True)
+                git_rebase(wt, "--abort")
                 raise StepError(f"git rebase --continue failed: {(p.stderr or p.stdout).strip()[:600]}")
             log(ticket, "ok", "Conflicts resolved, rebase onto main finished", aid)
         changed = sh(["git", "status", "--porcelain"], wt, show=False)
-        if not changed and ticket["attempts"] == 0:
+        # "No changes" only fails a ticket whose branch holds no work at all. After ↻ Retry the
+        # attempts count is back to 0, and a branch that already carries the ticket's commit
+        # (rebased by hand, or resolved in an earlier run) rightly needs nothing more (T-178).
+        if not changed and ticket["attempts"] == 0 and not commits_ahead(floor, wt):
             raise StepError("The agent made no changes")
         if changed:
             sh(["git", "commit", "-m", f"T-{ticket['id']}: {ticket['text'][:60]}"], wt, ticket, aid)
@@ -886,7 +935,7 @@ def dev_job(agent, ticket):
         update_ticket(ticket["id"], status="review", pr_url=pr_url)
     except Exception as e:
         if conflicted:   # don't leave the worktree stuck mid-rebase
-            subprocess.run(["git", "rebase", "--abort"], cwd=worktree_path(ticket), capture_output=True)
+            git_rebase(worktree_path(ticket), "--abort")
         log(ticket, "err", str(e), aid)
         update_ticket(ticket["id"], status="failed")
 
