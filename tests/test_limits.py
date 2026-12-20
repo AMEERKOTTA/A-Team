@@ -51,27 +51,19 @@ class LimitsTest(unittest.TestCase):
         self.assertEqual(t["attempts"], engine.MAX_ATTEMPTS)
         self.assertTrue(t["feedback"].startswith(engine.CONFLICT_PREFIX))
 
-    def test_over_token_limit_not_picked_up_again(self):
-        store.ex("INSERT INTO runs (ticket_id, input_tokens, output_tokens) VALUES (?, ?, ?)",
-                 (self.tid, 1000, engine.MAX_TICKET_TOKENS))
-        with mock.patch.object(engine, "run_claude", side_effect=AssertionError("must not run")), \
-                mock.patch.object(engine, "ensure_worktree", side_effect=AssertionError("must not run")):
+    def test_a_big_ticket_is_never_stopped_for_its_token_use(self):
+        # T-173: 12.5M tokens (1.58M weighted) of finished, pushed work was failed by a 1.5M cap before
+        # review, and Retry could never get past it. There is no per-ticket cap now: it goes on to review.
+        store.ex("INSERT INTO runs (ticket_id, input_tokens, output_tokens, cache_read) VALUES (?, ?, ?, ?)",
+                 (self.tid, 2_000_000, 500_000, 10_000_000))
+        self.assertFalse(hasattr(engine, "MAX_TICKET_TOKENS"))
+        with mock.patch.object(engine, "ensure_worktree", return_value=Path(".")), \
+                mock.patch.object(engine, "rebase_on_main", return_value=None), \
+                mock.patch.object(engine, "run_claude", return_value="done"), \
+                mock.patch.object(engine, "sh", return_value="M app.py"), \
+                mock.patch.object(engine, "run_test_suite", return_value=(True, "PASSED")):
             engine.dev_job(self.dev, store.claim(self.fid, "todo", "in_progress", 1))
-        t = self.ticket()
-        self.assertEqual(t["status"], "failed")
-        self.assertIn("token limit", t["feedback"])
-        self.assertEqual(t["attempts"], 0)
-        self.assertIsNone(store.claim(self.fid, "todo", "in_progress", 1))
-        self.assertIsNone(store.claim(self.fid, "review", "reviewing", 2))
-
-    def test_cache_reads_count_at_a_tenth(self):
-        # T-132: one normal dev run, mostly cache reads. Counted in full it was 2,196,351 tokens
-        # and the ticket was failed; weighted it is ~0.3M, well under the limit.
-        store.ex("INSERT INTO runs (ticket_id, input_tokens, output_tokens, cache_read, cache_write) "
-                 "VALUES (?, 56, 12258, 2112889, 71148)", (self.tid,))
-        self.assertEqual(engine.ticket_tokens(self.tid), 56 + 12258 + 71148 + 211288)
-        self.assertFalse(engine.stop_if_over_tokens(self.ticket()))
-        self.assertEqual(self.ticket()["status"], "todo")
+        self.assertEqual(self.ticket()["status"], "review")
 
 
 if __name__ == "__main__":

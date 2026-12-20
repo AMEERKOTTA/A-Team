@@ -38,7 +38,6 @@ ATTACH_MARK = "\n\nATTACHMENTS (read these files with the Read tool):\n"
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 HEARTBEAT_SECONDS = 3
 MAX_ATTEMPTS = 2
-MAX_TICKET_TOKENS = 1_500_000   # a ticket that has used more than this is stopped for good
 CONFLICT_PREFIX = "Rebasing onto main hit a conflict"
 CLAUDE_TIMEOUT = 20 * 60   # seconds a single Claude run may take before we stop it
 
@@ -722,27 +721,9 @@ def send_back_conflict(ticket, conflict, agent_id=None):
     log(ticket, "info", "Rebase conflict with main, sent back to the developers", agent_id)
 
 
-CACHE_READ_WEIGHT = 0.1   # cache reads cost ~1/10 of input and barely touch plan limits
-
-
-def ticket_tokens(ticket_id):
-    """Tokens a ticket has used, for the per-ticket limit. Cache reads (Claude re-reading the
-    conversation every step) are counted at CACHE_READ_WEIGHT: counted in full, a normal run of
-    ~0.3M real tokens shows as 2M+ and trips the limit (T-132)."""
-    r = store.one("SELECT COALESCE(SUM(input_tokens+output_tokens+cache_write+cache_read*?),0) AS n "
-                  "FROM runs WHERE ticket_id=?", (CACHE_READ_WEIGHT, ticket_id))
-    return int(r["n"])
-
-
-def stop_if_over_tokens(ticket, agent_id=None):
-    """Fail the ticket for good (no auto-retry) once it has used more than MAX_TICKET_TOKENS."""
-    used = ticket_tokens(ticket["id"])
-    if used <= MAX_TICKET_TOKENS:
-        return False
-    update_ticket(ticket["id"], status="failed",
-                  feedback=f"failed - token limit: used {used:,} tokens (limit {MAX_TICKET_TOKENS:,}). Needs a human.")
-    log(ticket, "err", f"Token limit reached ({used:,} tokens). Stopped, needs a human.", agent_id)
-    return True
+# No per-ticket token cap. There was one (1.5M) and it stopped T-173 AFTER the work was done and pushed,
+# before review, with no way past it but the database. The plan's own 5-hour / 7-day limits are the
+# budget; a runaway is stopped by CLAUDE_TIMEOUT per run and MAX_ATTEMPTS per ticket.
 
 
 def project_notes(repo):
@@ -793,8 +774,6 @@ def dev_job(agent, ticket):
     aid = agent["id"]
     rebased = conflicted = None
     try:
-        if stop_if_over_tokens(ticket, aid):
-            return
         update_ticket(ticket["id"], attempts=ticket["attempts"] + 1)
         log(ticket, "info", f"{agent['name']} picked up T-{ticket['id']}", aid)
         wt = ensure_worktree(floor, ticket, aid)
@@ -1042,8 +1021,6 @@ def review_job(agent, ticket):
     floor = store.one("SELECT * FROM floors WHERE id=?", (ticket["floor_id"],))
     aid = agent["id"]
     try:
-        if stop_if_over_tokens(ticket, aid):
-            return
         log(ticket, "info", f"{agent['name']} is reviewing T-{ticket['id']}", aid)
         wt = ensure_worktree(floor, ticket, aid)
         batch = ticket.get("batch_id")
