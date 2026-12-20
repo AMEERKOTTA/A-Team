@@ -1753,6 +1753,104 @@ def screenshot(ticket_id, side, path, server_url):
 
 
 # ----------------------------------------------------------------------------
+# Progress: how long Dev and Review usually take on a workspace, so a running card can say
+# "Dev · 7 min so far · usually ~12 · ready for you in ~16", and why a failed ticket failed.
+# ----------------------------------------------------------------------------
+STAGE_DEFAULTS = {"dev": 12 * 60, "review": 3 * 60}   # until a workspace has history of its own
+STAGE_SAMPLES = 15                                     # the latest finished stages a median is taken over
+
+
+def stage_estimates(floor_id):
+    """Median seconds of the Dev stage (picked up -> handed to review or sent back) and the Review
+    stage (reviewing -> approved / sent back) over the workspace's latest finished ones, read from
+    the log lines every run writes. Falls back to STAGE_DEFAULTS with too little history."""
+    rows = store.q("""SELECT ticket_id, ts, text FROM logs WHERE floor_id=? AND ticket_id IS NOT NULL
+                      AND (text LIKE '% picked up T-%' OR text LIKE '% is reviewing T-%'
+                           OR text LIKE 'T-% approved%' OR text LIKE 'Sent back to the developers%'
+                           OR text LIKE 'Rebase conflict with main%' OR text LIKE 'Tests failed%')
+                      ORDER BY id DESC LIMIT 3000""", (floor_id,))[::-1]
+    open_dev, open_rev, dev, rev = {}, {}, [], []
+    for r in rows:
+        tid, ts, text = r["ticket_id"], r["ts"], r["text"]
+        if " picked up T-" in text:
+            open_dev[tid] = ts
+        elif " is reviewing T-" in text:
+            if tid in open_dev:
+                dev.append(ts - open_dev.pop(tid))
+            open_rev[tid] = ts
+        elif tid in open_rev:
+            rev.append(ts - open_rev.pop(tid))
+    out = {}
+    for key, samples in (("dev", dev), ("review", rev)):
+        s = sorted(x for x in samples[-STAGE_SAMPLES:] if 0 < x < 6 * 3600)
+        out[key] = int(s[len(s) // 2]) if len(s) >= 3 else STAGE_DEFAULTS[key]
+        out[key + "_samples"] = len(s)
+    out["limit"] = CLAUDE_TIMEOUT
+    return out
+
+
+# Why a ticket failed, in words the owner can act on: (match, title, what it means, what to do).
+# Matched against the ticket's feedback and its last error log line, first match wins.
+FAILURE_REASONS = [
+    ("ran longer than", "Ran out of time",
+     "The agent's run hit the {limit}-minute limit for one run and was stopped. Its half-done work is kept.",
+     "Press Retry: the agent carries on in the same session, from where it stopped."),
+    (CONFLICT_PREFIX, "Clashed with newer code on main",
+     "Another ticket merged first and changed the same lines, so this branch couldn't be updated cleanly.",
+     "Press Retry: the developer resolves the clash against the latest main."),
+    ("Conflicts with main too many times", "Clashed with newer code on main",
+     "The branch kept clashing with main after the developer's attempts.",
+     "Press Retry once the tickets it clashes with are merged."),
+    ("already a rebase-merge directory", "Its branch was stuck mid-update",
+     "An earlier attempt left a half-finished git rebase in the ticket's folder.",
+     "Press Retry: A Team clears the stuck update first."),
+    ("Tests failed", "The tests kept failing",
+     "The project's tests failed on the agent's change, more times than it may retry.",
+     "Open Sessions to read the failing tests, then Retry or reword the ticket."),
+    ("made no changes", "The agent changed nothing",
+     "It finished without editing any file: the ticket may be unclear, or already done.",
+     "Check the code, add detail to the ticket, then Retry."),
+    ("runtime directories", "Touched A Team's own data folders",
+     "The change edited files under floors/, worktrees/ or attachments/, which agents must not change.",
+     "Retry. If it happens again, say in the ticket which files to change."),
+    ("rate limit", "Claude plan limit reached",
+     "The Claude account hit its usage limit during the run.",
+     "Wait for the reset shown at the top of the page, then Retry."),
+    ("usage limit", "Claude plan limit reached",
+     "The Claude account hit its usage limit during the run.",
+     "Wait for the reset shown at the top of the page, then Retry."),
+    ("Claude gave no result", "Claude stopped without an answer",
+     "The run ended before Claude sent its result (it crashed, or was stopped).",
+     "Press Retry. Sessions shows how far it got."),
+    ("Claude error", "Claude returned an error",
+     "Claude ended the run with an error message.",
+     "Read the details below, then Retry."),
+    ("Rebase onto main failed", "Couldn't update the branch with main",
+     "git could not bring the branch up to date with main.",
+     "Press Retry. If it fails the same way, the details below say why."),
+    ("rebase --continue failed", "Couldn't finish updating the branch",
+     "git stopped while finishing the update with main (often a OneDrive file lock).",
+     "Press Retry: A Team clears the half-finished update first."),
+]
+
+
+def failure_reason(ticket, last_error=None):
+    """{title, detail, action, raw} for a failed or blocked ticket, or None for any other."""
+    if ticket.get("status") not in ("failed", "blocked"):
+        return None
+    raw = "\n".join(x for x in (ticket.get("feedback"), last_error) if x)
+    if ticket["status"] == "blocked":
+        return {"title": "Needs something from you", "detail": ticket.get("feedback") or "The agent is blocked.",
+                "action": "Give it what it asks for (edit the ticket or reply), then Retry.", "raw": raw}
+    for match, title, detail, action in FAILURE_REASONS:
+        if match.lower() in raw.lower():
+            return {"title": title, "detail": detail.format(limit=int(CLAUDE_TIMEOUT / 60)),
+                    "action": action, "raw": raw}
+    return {"title": "Failed", "detail": (last_error or ticket.get("feedback") or "No error was recorded.")[:300],
+            "action": "Open Sessions or the activity log for the full story, then Retry.", "raw": raw}
+
+
+# ----------------------------------------------------------------------------
 # Hand deploy: on a 'manual' floor A Team merges and then stops. The card shows the
 # commands to run (worked out from what changed), and nothing counts as shipped until
 # you press "Mark shipped".

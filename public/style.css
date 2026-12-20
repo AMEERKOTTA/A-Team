@@ -470,3 +470,27 @@ table.t .num { text-align: right; font-variant-numeric: tabular-nums; }
 .ss-tool summary .mono { color: var(--blue); font-weight: 600; margin-right: 4px; }
 .ss-result { margin-left: 18px; }
 .ss-result.err summary { color: var(--red); }
+
+/* progress on a running card, the "Running now" strip, and why a ticket failed */
+.tcard .prog { margin-top: 8px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); }
+.tcard .prog .st-row { display: flex; align-items: center; gap: 4px; font-size: 11px; margin-bottom: 5px; }
+.tcard .prog .st { padding: 1px 7px; border-radius: 99px; color: var(--faint); border: 1px solid var(--border); }
+.tcard .prog .st.done { color: var(--green); border-color: transparent; }
+.tcard .prog .st.now { color: var(--text); border-color: var(--accent); }
+.tcard .prog .st-sep { color: var(--faint); }
+.tcard .prog .bar { height: 4px; border-radius: 4px; background: var(--border); overflow: hidden; margin-bottom: 5px; }
+.tcard .prog .bar i { display: block; height: 100%; background: var(--accent); transition: width .5s; }
+.tcard .prog.slow .bar i { background: var(--amber); }
+.tcard .prog .eta { font-size: 12px; font-weight: 600; margin-top: 2px; }
+.tcard .prog .warn { color: var(--amber); margin-top: 3px; }
+.tcard .why { margin-top: 8px; padding: 7px 9px; border-left: 3px solid var(--red); background: var(--panel-2); border-radius: 0 8px 8px 0; }
+.tcard .why-t { font-weight: 600; font-size: 12.5px; margin-bottom: 3px; }
+.tcard .why-do { margin-top: 4px; color: var(--text); }
+.tcard .why details { margin-top: 4px; }
+.tcard .why pre { white-space: pre-wrap; font-size: 11px; max-height: 160px; overflow: auto; margin: 4px 0 0; user-select: text; }
+.tcard.flash { outline: 2px solid var(--accent); outline-offset: 2px; }
+.running-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.running-strip .rs-h { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.running-strip .rs-item { font: inherit; font-size: 12px; padding: 5px 10px; border-radius: 99px; border: 1px solid var(--border); background: var(--panel); color: var(--text); cursor: pointer; }
+.running-strip .rs-item:hover { border-color: var(--accent); }
+.running-strip .rs-item.slow { border-color: var(--amber); }

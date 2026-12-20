@@ -146,8 +146,15 @@ def state(floor_id):
     for f in floors:   # what the Settings panel shows (the effective values, not just what's stored)
         f["deploy_mode"] = engine.deploy_mode(f)
         f["reserved_list"] = engine.floor_reserved(f)
+    working = {b["ticket"]: b.get("since") for b in engine.busy.values() if b and b.get("ticket")}
     for t in tickets:
         t["deploy_plan"] = json.loads(t["deploy_plan"]) if t.get("deploy_plan") else None
+        # when its current stage began: the agent's start for a running ticket, else its last change
+        t["stage_since"] = working.get(t["id"]) or t["updated"]
+        if t["status"] in ("failed", "blocked"):
+            last = store.one("SELECT text FROM logs WHERE ticket_id=? AND kind='err' ORDER BY id DESC LIMIT 1",
+                             (t["id"],))
+            t["why"] = engine.failure_reason(t, last["text"] if last else None)
     batches = store.q("SELECT * FROM batches WHERE floor_id=? AND status!='released' ORDER BY id", (floor_id,))
     for b in batches:
         b.update(engine.release_info(b["id"]))
@@ -158,6 +165,7 @@ def state(floor_id):
         "app_version": store.kv_get("app_version"),   # changes when A Team updates itself
         "floors": floors, "agents": agents, "tickets": tickets, "logs": logs, "messages": messages,
         "batches": batches,
+        "estimates": cached(f"estimates:{floor_id}", 60, lambda: engine.stage_estimates(floor_id)) if floor_id else None,
         "ntfy": {**engine.ntfy_config(), "all_events": {k: v[0] for k, v in engine.NTFY_EVENTS.items()}},
         "extras": store.extras(floor_id),   # skills / connectors of the selected floor only
         "claude":claude_account(), "claude_accounts": claude_accounts(), "github": github_account(),

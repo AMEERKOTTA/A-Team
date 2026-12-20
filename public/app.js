@@ -231,6 +231,78 @@ const COLS = [
   { key: 'done', title: 'Done', color: 'var(--blue)', has: ['done', 'failed', 'delivered', 'blocked'] },
 ];
 
+// ---------- progress: where a ticket is, how long it has been there, and when it should reach you ----------
+const fmtMins = s => { s = Math.max(0, Math.round(s / 60)); return s < 1 ? '<1 min' : s < 60 ? `${s} min` : `${Math.floor(s / 60)} h ${s % 60 ? (s % 60) + ' min' : ''}`.trim(); };
+const ESTIMATE_FALLBACK = { dev: 720, review: 180, limit: 1200 };
+const PROGRESS_STATUSES = ['todo', 'in_progress', 'review', 'reviewing'];
+
+// { stage, label, elapsed, usual, pct, eta, slow, nearLimit } for a ticket on its way to you, else null
+function ticketProgress(t) {
+  if (!PROGRESS_STATUSES.includes(t.status) || ['ask', 'manual'].includes(t.kind)) return null;
+  const est = S.estimates || ESTIMATE_FALLBACK, now = Date.now() / 1000;
+  const elapsed = Math.max(0, now - (t.stage_since || t.updated || now));
+  const review = t.kind === 'report' ? 0 : est.review;   // a report goes straight to you
+  const agent = S.agents.find(a => a.busy?.ticket === t.id);
+  if (t.status === 'todo') {
+    const devs = S.agents.filter(a => a.floor_id === t.floor_id && a.role === 'dev' && a.enabled).length || 1;
+    const ahead = S.tickets.filter(x => x.status === 'todo' && x.kind !== 'ask' && x.id < t.id).length;
+    const busyDevs = S.agents.filter(a => a.floor_id === t.floor_id && a.role === 'dev' && a.busy).length;
+    const wait = (busyDevs >= devs ? est.dev / 2 : 0) + Math.floor(ahead / devs) * est.dev;
+    return { stage: 'queue', label: t.attempts ? 'Back to dev with notes' : ahead ? `Waiting · ${ahead} ahead` : 'Waiting for a developer',
+             elapsed, usual: null, pct: 0, eta: wait + est.dev + review };
+  }
+  const dev = t.status === 'in_progress', usual = dev ? est.dev : est.review;
+  if (t.status === 'review' && !agent)
+    return { stage: 'review', label: 'Waiting for a reviewer', elapsed, usual, pct: 0, eta: est.review };
+  const left = Math.max(usual - elapsed, 60);
+  return { stage: dev ? 'dev' : 'review', label: dev ? (t.kind === 'report' ? 'Making the report' : 'Dev') : 'Review',
+           elapsed, usual, pct: Math.min(elapsed / usual, 1), eta: left + (dev ? review : 0),
+           slow: elapsed > usual * 1.25, nearLimit: !!agent && elapsed > est.limit * 0.75, limit: est.limit };
+}
+
+function progressBlock(t) {
+  const p = ticketProgress(t);
+  if (!p) return '';
+  const steps = (t.kind === 'report' ? [['dev', 'Make']] : [['dev', 'Dev'], ['review', 'Review']]).concat([['you', 'You']]);
+  const at = p.stage === 'queue' ? -1 : steps.findIndex(s => s[0] === p.stage);
+  const pills = steps.map(([k, name], i) => `<span class="st ${i < at ? 'done' : i === at ? 'now' : ''}">${name}</span>`).join('<span class="st-sep">›</span>');
+  const now = p.usual ? `${p.label} · ${fmtMins(p.elapsed)} so far · usually ~${fmtMins(p.usual)}` : `${p.label} · ${fmtMins(p.elapsed)}`;
+  return `<div class="prog ${p.slow ? 'slow' : ''}" title="Estimated from this workspace's latest finished tickets">
+    <div class="st-row">${pills}</div>
+    ${p.usual ? `<div class="bar"><i style="width:${Math.round(p.pct * 100)}%"></i></div>` : ''}
+    <div class="small">${esc(now)}</div>
+    <div class="eta">Ready for you in ~${fmtMins(p.eta)}${p.slow ? ' · taking longer than usual' : ''}</div>
+    ${p.nearLimit ? `<div class="warn small">Stops at ${fmtMins(p.limit)} for one run. Retry would carry on where it stopped.</div>` : ''}
+  </div>`;
+}
+
+// a failed or blocked ticket: what went wrong and what to do, in plain words (engine.failure_reason)
+function whyBlock(t) {
+  const w = t.why;
+  if (!w) return t.feedback ? `<div class="fb ${t.status === 'blocked' ? 'blocked' : ''}">${esc(t.feedback)}</div>` : '';
+  return `<div class="why"><div class="why-t">${t.status === 'blocked' ? '⛔' : '✗'} ${esc(w.title)}</div>
+    <div class="small">${esc(w.detail)}</div><div class="small why-do">→ ${esc(w.action)}</div>
+    ${w.raw ? `<details><summary class="small">Details</summary><pre class="mono">${esc(w.raw)}</pre></details>` : ''}</div>`;
+}
+
+// the strip above the columns: every ticket on its way, with where it is and when it should reach you
+function renderRunning() {
+  const host = $('#running-strip');
+  const items = S.tickets.map(t => [t, ticketProgress(t)]).filter(([t, p]) => p && p.stage !== 'queue')
+    .sort((a, b) => a[1].eta - b[1].eta);
+  host.hidden = !items.length;
+  if (!items.length) return setHTML(host, '');
+  setHTML(host, `<span class="rs-h"><span class="status-dot"></span>Running now</span>` + items.map(([t, p]) =>
+    `<button class="rs-item ${p.slow ? 'slow' : ''}" data-goto="${t.id}" title="${esc(t.text.slice(0, 140))}">
+      <b>T-${t.id}</b> ${esc(p.label)} ${fmtMins(p.elapsed)}${p.usual ? ` / ~${fmtMins(p.usual)}` : ''}
+      <span class="faint">· ready in ~${fmtMins(p.eta)}</span></button>`).join(''));
+  $$('#running-strip [data-goto]').forEach(b => b.onclick = () => {
+    const card = document.querySelector(`.tcard[data-tid="${b.dataset.goto}"]`);
+    card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    card?.classList.add('flash'); setTimeout(() => card?.classList.remove('flash'), 1200);
+  });
+}
+
 // files a report task delivered: click to open, or open the folder with the file selected
 function deliveredFiles(t) {
   const files = JSON.parse(t.files || '[]');
@@ -266,7 +338,7 @@ function ticketCard(t) {
   const manualFloor = S.floors.find(f => f.id === t.floor_id)?.deploy_mode === 'manual';
   const kindPill = manual ? '<span class="pill">✋ manual</span>' : report ? '<span class="pill">📊 report</span>' : '';
   const statusPill = t.status === 'delivered' ? '<span class="pill tests ok">✓ Delivered</span>' : t.status === 'blocked' ? '<span class="pill tests bad">⛔ Blocked</span>' : '';
-  return `<div class="tcard ${['failed', 'blocked'].includes(t.status) ? 'failed' : ''} ${working ? 'working' : ''}">
+  return `<div class="tcard ${['failed', 'blocked'].includes(t.status) ? 'failed' : ''} ${working ? 'working' : ''}" data-tid="${t.id}">
     <div class="tid">T-${t.id} ${t.batch_id ? `<span class="pill rel" title="Release R-${t.batch_id}: ships together with its other tickets, in one merge">📦 R-${t.batch_id}</span>` : ''}${kindPill}${statusPill}${t.attempts > 1 ? `<span class="pill warn">attempt ${t.attempts}</span>` : ''}${tests}
       ${['backlog', 'todo', 'failed', 'done', 'delivered', 'blocked'].includes(t.status) ? `<button class="icon-btn x" title="Remove" data-del="${t.id}">×</button>` : ''}</div>
     <div class="text">${escT(t.text)}</div>
@@ -275,9 +347,10 @@ function ticketCard(t) {
       ${t.tokens ? `<span class="usage" title="${fmt$(t.cost)} API-equivalent">${fmtN(t.tokens)} tok</span>` : ''}
     </div>
     ${t.agent_name && t.status !== 'todo' && !manual ? `<div class="faint small" style="margin-top:4px">${label}</div>` : ''}
+    ${progressBlock(t)}
     ${working ? `<div class="doing">● ${esc(agent.busy.activity)}</div>` : ''}
     ${!manual && (t.tokens || working || t.session_id) ? `<button class="btn sm ss-btn" data-sessions="${t.id}" title="The agents' Claude Code sessions for this ticket">💬 ${working ? 'Watch live' : 'Sessions'}</button>` : ''}
-    ${t.feedback && ['todo', 'failed', 'blocked'].includes(t.status) ? `<div class="fb ${t.status === 'blocked' ? 'blocked' : ''}">${esc(t.feedback)}</div>` : ''}
+    ${['failed', 'blocked'].includes(t.status) ? whyBlock(t) : t.feedback && t.status === 'todo' ? `<div class="fb">${esc(t.feedback)}</div>` : ''}
     ${t.status === 'delivered' ? deliveredFiles(t) + (t.result ? `<div class="result small">${esc(t.result)}</div>` : '') : ''}
     ${link ? `<div style="margin-top:6px;font-size:12px">${link}</div>` : ''}
     ${t.tests_note && tests ? `<div class="faint small" style="margin-top:4px">${esc(t.tests_note)}</div>` : ''}
@@ -455,6 +528,7 @@ function renderBoard() {
   $$('#board-layout [data-board]').forEach(b => b.classList.toggle('on', b.dataset.board === boardLayout));
   $('#board').className = 'board ' + boardLayout;
   $('#board').style.setProperty('--cols', groups.length);
+  renderRunning();
   // grid: kanban columns; list: one stacked list grouped by status
   setHTML($('#board'), boardLayout === 'list'
     ? (groups.filter(g => g.ts.length).map(g => `<div class="lgroup" style="--c:${g.color}"><div class="col-head"><span class="dot" style="background:${g.color}"></span>${g.title}<span class="n">${g.ts.length}</span>${deployAll(g)}</div>
