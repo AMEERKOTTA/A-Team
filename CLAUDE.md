@@ -68,6 +68,8 @@ Runtime data, which is gitignored and never committed: `team.db*`, `floors/` (wo
 - Keep `print`/log output UTF-8 safe. Windows `cp1252` once crashed a review: stdout is reconfigured
   to UTF-8, and `store.log` wraps its print in a try.
 - UI words: say "Workspace", not "Floor" (internal names stay `floor`). Support light, dark and auto themes.
+- The app is called **Office** in everything the owner sees (title, header, notifications, messages), with a
+  name of the day under it (`DAILY_NAMES` in `app.js`). The repo, folder and code names stay `a-team`.
 - Don't re-render a view while the user is typing in it (`setHTML` guard in `app.js`).
 - Agents that are blocked must say so plainly (a `NEEDS:` line), never loop through workarounds.
 - Never commit secrets, `.env`, `team.db`, or anything under `floors/`, `worktrees/` or `attachments/`.

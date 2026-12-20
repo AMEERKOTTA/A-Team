@@ -320,7 +320,7 @@ def ntfy_message(ticket, event):
     body = " ".join((ticket.get("text") or "").split())[:180]
     if event in ("failed", "blocked") and ticket.get("feedback"):
         body += "\n\n" + " ".join(ticket["feedback"].split())[:300]
-    return f"{floor['name'] if floor else 'A Team'} · {ref} {what}", body, tags, prio
+    return f"{floor['name'] if floor else 'Office'} · {ref} {what}", body, tags, prio
 
 
 def notify_status(tid, old, new):
@@ -2309,7 +2309,7 @@ def file_platform(ticket_id):
         raise StepError("No such ticket")
     own = self_floor()
     if not own:
-        raise StepError("A Team's own workspace isn't added yet")
+        raise StepError("Office's own workspace isn't added yet")
     if t["floor_id"] == own["id"]:
         raise StepError(f"T-{t['id']} is already on {own['name']}")
     src = store.one("SELECT name FROM floors WHERE id=?", (t["floor_id"],)) or {}
@@ -2331,17 +2331,17 @@ def self_update(floor=None, t=None):
         sh(["git", "pull", "--ff-only"], HERE, t, account=floor.get("gh_account"))
         new = app_version()
         if old == new:
-            return "A Team is already up to date"
+            return "Office is already up to date"
         changed = sh(["git", "diff", "--name-only", old, new], HERE, show=False).splitlines()
         store.kv_set("app_version", new)          # open dashboards see this and reload
-        log(t, "ok", f"A Team updated itself to {new[:7]} ({len(changed)} files)")
+        log(t, "ok", f"Office updated itself to {new[:7]} ({len(changed)} files)")
         if any(f.endswith(".py") for f in changed):
             log(t, "info", "Server code changed. Restarting A Team in 3 seconds…")
             threading.Timer(3, restart_self).start()
             return f"Updated to {new[:7]}. Restarting…"
         return f"Updated to {new[:7]}"
     except Exception as e:
-        log(t, "err", f"Couldn't update the running A Team: {e}. "
+        log(t, "err", f"Couldn't update the running Office: {e}. "
                       f"Run `git pull` in the a-team folder and restart.")
         raise StepError(f"Update failed: {e}")
 

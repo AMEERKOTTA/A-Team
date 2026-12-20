@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>A Team</title>
+<title>Office</title>
 <script>
   // apply theme before paint (no flash)
   (() => { const t = localStorage.getItem('theme') || 'system';
@@ -16,7 +16,7 @@
 <div class="app">
   <!-- ============ SIDEBAR ============ -->
   <aside class="sidebar">
-    <div class="brand"><div class="logo">A</div><div><b>A Team</b><small>your AI dev team</small></div></div>
+    <div class="brand"><div class="logo">O</div><div><b>Office</b><small id="daily-name" title="A new name every day">your AI dev team</small></div></div>
 
     <nav class="nav">
       <button class="nav-item" data-view="overview">
@@ -63,7 +63,7 @@
   <div class="content">
     <header class="topbar">
       <div>
-        <div class="eyebrow" id="page-eyebrow">A Team</div>
+        <div class="eyebrow" id="page-eyebrow">Office</div>
         <h1 id="page-title">Board</h1>
         <div class="sub" id="page-sub"></div>
       </div>
@@ -161,7 +161,7 @@
           <h3>Claude plan limits</h3>
           <div class="muted small" style="margin-bottom:16px">Your subscription's usage windows, updated after every agent run.</div>
           <div id="plan-meters"></div>
-          <div class="muted small" style="margin-top:12px">These include all usage on your Claude account, not just A Team agents.</div>
+          <div class="muted small" style="margin-top:12px">These include all usage on your Claude account, not just Office agents.</div>
         </div>
         <div class="card card-pad">
           <h3>Where the tokens go</h3>
@@ -209,7 +209,7 @@
       <div class="card card-pad">
         <div class="tabs" id="add-tabs"><button data-tab="gh" class="on">From GitHub</button><button data-tab="local">Local folder</button></div>
         <div id="tab-gh">
-          <div class="muted small">Pick a repo. A Team clones it into <code>a-team/floors/</code>, adds a Dev + Reviewer, and opens real Pull Requests.</div>
+          <div class="muted small">Pick a repo. Office clones it into <code>a-team/floors/</code>, adds a Dev + Reviewer, and opens real Pull Requests.</div>
           <div style="display:flex;gap:8px;margin-top:12px">
             <select class="input" id="repo-account" title="GitHub account to use for this workspace" style="width:200px;flex:none"></select>
             <input class="input" id="repo-filter" placeholder="Search your repos, or type owner/repo">
@@ -231,13 +231,13 @@
         <div class="seg" id="theme-seg-2"><button data-t="light">☀ Light</button><button data-t="system">◐ Auto</button><button data-t="dark">☾ Dark</button></div>
       </div>
 
-      <div class="section-title"><h2>About A Team</h2></div>
+      <div class="section-title"><h2>About Office</h2></div>
       <div class="card card-pad" style="display:flex;gap:14px;align-items:center;max-width:620px">
         <div class="logo">A</div>
         <div style="flex:1"><b>Version <span class="mono" id="app-version">…</span></b>
-          <div class="muted small">Deploying a ticket on A Team's own workspace updates the app automatically.
+          <div class="muted small">Deploying a ticket on Office's own workspace updates the app automatically.
             Use this button if the code changed some other way (e.g. pushed from another computer).</div></div>
-        <button class="btn" id="self-update">⟳ Update A Team</button>
+        <button class="btn" id="self-update">⟳ Update Office</button>
       </div>
     </section>
   </div>

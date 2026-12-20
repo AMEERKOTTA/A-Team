@@ -434,7 +434,7 @@ class Handler(BaseHTTPRequestHandler):
             case ["api", "ntfy", "test"]:
                 cfg = engine.ntfy_config()
                 try:
-                    engine.ntfy_send("A Team · test", "Phone notifications work. You'll hear from A Team here.",
+                    engine.ntfy_send("Office · test", "Phone notifications work. You'll hear from Office here.",
                                      "tada", 3, cfg=cfg, wait=True)
                 except ValueError:
                     raise
@@ -625,6 +625,6 @@ if __name__ == "__main__":
                      args=(lambda acct: claude_status(acct).get("loggedIn", False),), daemon=True).start()
     # fill the account caches now, so the first page load doesn't wait for claude / gh
     threading.Thread(target=lambda: (claude_accounts(), github_account(), self_floor()), daemon=True).start()
-    print(f"A Team running on http://localhost:{PORT}")
+    print(f"Office running on http://localhost:{PORT}")
     store.kv_set("app_version", engine.app_version())
     httpd.serve_forever()

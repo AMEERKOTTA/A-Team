@@ -109,7 +109,7 @@ let loadedVersion = null, reloading = false;
 $('#self-update').onclick = async e => {
   const b = e.currentTarget; b.disabled = true; b.textContent = 'Checking…';
   try { const r = await api('/api/system/update', {}); toast(r.message); }
-  finally { b.disabled = false; b.textContent = '⟳ Update A Team'; }
+  finally { b.disabled = false; b.textContent = '⟳ Update Office'; }
 };
 async function refresh() {
   try { S = await api('/api/state?floor=' + floorId); }
@@ -117,7 +117,7 @@ async function refresh() {
   clockSkew = Date.now() / 1000 - S.now;
   // A Team updated itself (a deploy to its own repo): reload to show the new version
   if (S.app_version && loadedVersion && S.app_version !== loadedVersion && !reloading) {
-    reloading = true; toast('✨ A Team was updated. Reloading…'); setTimeout(() => location.reload(), 1500);
+    reloading = true; toast('✨ Office was updated. Reloading…'); setTimeout(() => location.reload(), 1500);
   }
   loadedVersion = loadedVersion || S.app_version;
   $('#app-version').textContent = (S.app_version || '').slice(0, 7) || 'unknown';
@@ -203,9 +203,9 @@ function renderTopbar() {
   const f = S.floors.find(x => x.id === floorId);
   const titles = { board: f ? f.name : 'Board', timeline: f ? `Timeline · ${f.name}` : 'Timeline', ask: f ? `R&D · ${f.name}` : 'R&D', team: 'Team', usage: 'Usage', connectors: f ? `Connectors · ${f.name}` : 'Connectors',overview: f ? `Overview · ${f.name}` : 'Overview', settings: 'Settings' };
   $('#page-title').textContent = titles[view];
-  $('#page-eyebrow').textContent = f && ['overview', 'board', 'timeline', 'ask', 'connectors'].includes(view) ? 'Workspace' : 'A Team';
+  $('#page-eyebrow').textContent = f && ['overview', 'board', 'timeline', 'ask', 'connectors'].includes(view) ? 'Workspace' : 'Office';
   let sub = '';
-  if (view === 'overview' && isOwnFloor(f)) sub = `News &amp; tips for improving A Team itself. "Try it" asks R&amp;D in ${esc(f.name)}`;
+  if (view === 'overview' && isOwnFloor(f)) sub = `News &amp; tips for improving Office itself. "Try it" asks R&amp;D in ${esc(f.name)}`;
   else if (['overview', 'board'].includes(view) && f) {
     sub = `<span>⎇ ${esc(f.main_branch)}</span>` +
       (f.github ? `<a href="https://github.com/${esc(f.github)}" target="_blank">github.com/${esc(f.github)}</a>` : '<span class="pill">local only</span>') +
@@ -453,11 +453,11 @@ function renderDrops() {
   const own = daily.floor_id;
   const asked = daily.tips.filter(t => t.asked.length).length;
   setHTML($('#drops-stats'), [
-    ['Tips', daily.tips.length, 'news & tips for A Team'],
+    ['Tips', daily.tips.length, 'news & tips for Office'],
     ['Tried', asked, `${daily.tips.length - asked} still to try`],
     ['Today', esc(daily.title), esc(daily.date)],
   ].map(([k, v, s]) => `<div class="card stat"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join(''));
-  setHTML($('#drops'), (own ? '' : `<div class="banner warn">Add A Team's own repo as a workspace to try these tips.<button class="btn sm" onclick="go('settings')">Open Settings</button></div>`) +
+  setHTML($('#drops'), (own ? '' : `<div class="banner warn">Add Office's own repo as a workspace to try these tips.<button class="btn sm" onclick="go('settings')">Open Settings</button></div>`) +
     daily.tips.map((t, i) => `<div class="card daily ${t.today ? '' : 'tip'}">
       <div class="grow"><div class="eyebrow">${t.today ? 'Today · ' + esc(daily.date) : 'Tip'}</div>
         <b>${esc(t.title)}</b> <span class="muted small">${esc(t.summary)}</span>
@@ -521,7 +521,7 @@ function renderBoard() {
   const total = groups.reduce((n, g) => n + g.ts.length, 0);
   // several approved tickets: ship them all with one click (deployed one after another)
   const ready = S.tickets.filter(t => t.kind !== 'ask' && t.status === 'awaiting_deploy').map(t => t.id);
-  const handFloor = S.floors.find(f => f.id === floorId)?.deploy_mode === 'manual';   // A Team merges, you deploy
+  const handFloor = S.floors.find(f => f.id === floorId)?.deploy_mode === 'manual';   // Office merges, you deploy
   const deployAll = g => g.key === 'deploy' && ready.length > 1
     ? `<button class="btn green sm" id="deploy-all" style="margin-left:8px">${handFloor ? '🔀 Merge all' : '🚀 Deploy all'} (${ready.length})</button>` : '';
   $('#board-total').textContent = `${total} ticket${total === 1 ? '' : 's'} on the board today`;
@@ -1146,7 +1146,7 @@ function renderSettings() {
   $$('[data-cain]').forEach(b => b.onclick = () => api(`/api/claude/${b.dataset.cain}/login`, {}).then(() => toast('Login window opened. Sign in to THIS account in your browser.')));
   $$('[data-caout]').forEach(b => b.onclick = () => confirm('Sign this Claude account out? Workspaces using it pause until you sign in again.') &&
     api(`/api/claude/${b.dataset.caout}/logout`, {}).then(refresh));
-  $$('[data-carm]').forEach(b => b.onclick = () => confirm('Remove this Claude account from A Team? Its saved login is deleted from this computer.') &&
+  $$('[data-carm]').forEach(b => b.onclick = () => confirm('Remove this Claude account from Office? Its saved login is deleted from this computer.') &&
     api(`/api/claude/${b.dataset.carm}/remove`, {}).then(() => { toast('Account removed'); refresh(); }));
   $$('[data-ghswitch]').forEach(b => b.onclick = () => api('/api/github/switch', { user: b.dataset.ghswitch }).then(() => { toast('Default account changed'); refresh(); }));
   $$('[data-ghout]').forEach(b => b.onclick = () => confirm(`Sign @${b.dataset.ghout} out of GitHub on this computer?`) &&
@@ -1174,8 +1174,8 @@ function renderSettings() {
         ${f.state !== 'ready' ? `<span class="pill ${f.state === 'error' ? 'bad' : 'warn'}">${esc(f.state)}</span>` : ''}</div>
       <div class="mono faint" style="margin-top:4px">${esc(f.path)}</div>
       <div class="deploy" style="align-items:center">
-        <select class="input" data-dmode="${f.id}" title="What happens after A Team merges" style="width:auto">
-          ${[['manual', '✋ Hand deploy: A Team merges, I deploy'], ['command', '▶ Run a command after merge'], ['none', '✓ Merge is the deploy']]
+        <select class="input" data-dmode="${f.id}" title="What happens after Office merges" style="width:auto">
+          ${[['manual', '✋ Hand deploy: Office merges, I deploy'], ['command', '▶ Run a command after merge'], ['none', '✓ Merge is the deploy']]
             .map(([v, l]) => `<option value="${v}" ${f.deploy_mode === v ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
         ${f.deploy_mode === 'command' ? `<input class="input" id="dc-${f.id}" placeholder="Deploy command after merge, e.g. npm run deploy" value="${esc(f.deploy_cmd || '')}">
@@ -1189,7 +1189,7 @@ function renderSettings() {
         <input class="input mono" id="rs-${f.id}" value="${esc((f.reserved_list || []).join(', '))}">
         <button class="btn sm" data-saveds="${f.id}" style="margin-top:6px">Save deploy settings</button></details>` : ''}
       <details class="report-cfg" style="margin-top:8px"><summary class="small">📊 Report settings ${f.report_cfg ? '<span class="pill ok">on</span>' : '<span class="pill">off</span>'}</summary>
-        <div class="faint small" style="margin:6px 0">JSON: output_dir, work_dir, extra_dirs, allowed_tools, preflight {tcp, message}, context_prompt. Kept in A Team, not in the repo. Empty = no report tasks.</div>
+        <div class="faint small" style="margin:6px 0">JSON: output_dir, work_dir, extra_dirs, allowed_tools, preflight {tcp, message}, context_prompt. Kept in Office, not in the repo. Empty = no report tasks.</div>
         <textarea class="input mono" id="rc-${f.id}" rows="10" spellcheck="false">${esc(f.report_cfg || '')}</textarea>
         <button class="btn sm" data-saverc="${f.id}" style="margin-top:6px">Save report settings</button></details>
     </div>
@@ -1207,7 +1207,7 @@ function renderSettings() {
       .then(() => { toast('Deploy settings saved'); refresh(); });
   });
   $$('[data-saverc]').forEach(b => b.onclick = () => api(`/api/floors/${b.dataset.saverc}/settings`, { report_cfg: $('#rc-' + b.dataset.saverc).value }).then(() => { toast('Report settings saved'); refresh(); }));
-  $$('[data-rmfloor]').forEach(b => b.onclick = () => confirm('Remove this workspace, its agents and tickets from A Team? (The repo folder on disk is kept.)') && api(`/api/floors/${b.dataset.rmfloor}/remove`, {}).then(refresh));
+  $$('[data-rmfloor]').forEach(b => b.onclick = () => confirm('Remove this workspace, its agents and tickets from Office? (The repo folder on disk is kept.)') && api(`/api/floors/${b.dataset.rmfloor}/remove`, {}).then(refresh));
 }
 
 // ---------- CONNECTORS ----------
@@ -1339,3 +1339,19 @@ setInterval(loadUsage, 5000);
 // "📦 Release together": new tasks join the workspace's open release (one merge + one deploy at the end)
 $('#rel-together').checked = localStorage.getItem('relTogether') === '1';
 $('#rel-together').onchange = e => localStorage.setItem('relTogether', e.target.checked ? '1' : '');
+
+// ---------- Office's name of the day: shown under "Office", the same all day, a new one at midnight ----------
+const DAILY_NAMES = ['The Workshop', 'The Studio', 'HQ', 'CubeFarm', 'The Floor', 'The Bench', 'The Lab', 'The Garage',
+  'Mission Control', 'The Hive', 'The Forge', 'The Loft', 'The Den', 'Base Camp', 'The Engine Room', 'The Foundry',
+  'The Dock', 'The Yard', 'The Bridge', 'The Annex', 'The Greenhouse', 'The Observatory', 'The Mill', 'The Atelier',
+  'The Harbour', 'The Kiln', 'The Lighthouse', 'The Tower', 'The Arcade', 'The Depot', 'The Shed'];
+function dailyName(d = new Date()) {
+  const day = Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);   // local calendar day
+  return DAILY_NAMES[((day % DAILY_NAMES.length) + DAILY_NAMES.length) % DAILY_NAMES.length];
+}
+function showDailyName() {
+  const el = document.getElementById('daily-name');
+  if (el && el.textContent !== 'today: ' + dailyName()) el.textContent = 'today: ' + dailyName();
+}
+showDailyName();
+setInterval(showDailyName, 60 * 1000);
