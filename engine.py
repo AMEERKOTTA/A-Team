@@ -1886,9 +1886,13 @@ PLATFORM_DEPLOY = {   # IOKitchens/platform: seeded once, edit in Settings after
     "work_path": str(Path.home() / "dev" / "platform"),
     "steps": [
         {"name": "pull", "cmd": "git -C {work_path} pull --ff-only"},
+        # deploy.sh is what brings new files to the server, so it runs BEFORE migrate: the other way
+        # round, migrate can't see the new sql/ file and does nothing (T-187 showed zeros). The app is
+        # then restarted by a second run, as deploy.sh itself asks.
+        {"name": "deploy", "cmd": 'ssh ioeats-root "bash /opt/ioeats/platform/ops/deploy.sh"'},
         {"name": "migrate", "when": "sql/",
          "cmd": 'ssh ioeats-root "sudo -u ioeats /opt/ioeats/platform/ops/run.sh ingest.migrate"'},
-        {"name": "deploy", "cmd": 'ssh ioeats-root "bash /opt/ioeats/platform/ops/deploy.sh"'},
+        {"name": "restart", "when": "sql/", "cmd": 'ssh ioeats-root "bash /opt/ioeats/platform/ops/deploy.sh"'},
     ],
 }
 
@@ -1897,6 +1901,17 @@ def seed_deploy_settings():
     for f in store.q("SELECT * FROM floors WHERE lower(github)='iokitchens/platform' AND deploy_steps IS NULL"):
         store.ex("UPDATE floors SET deploy_steps=?, work_path=COALESCE(work_path, ?) WHERE id=?",
                  (json.dumps(PLATFORM_DEPLOY["steps"], indent=2), PLATFORM_DEPLOY["work_path"], f["id"]))
+    # Workspaces still on the first seeded order (pull, migrate, deploy) get the fixed one; steps edited in
+    # Settings are left alone.
+    pull, deploy, migrate, _ = PLATFORM_DEPLOY["steps"]
+    for f in store.q("SELECT * FROM floors WHERE lower(github)='iokitchens/platform' AND deploy_steps IS NOT NULL"):
+        try:
+            old = parse_deploy_steps(f["deploy_steps"]) == [pull, migrate, deploy]
+        except ValueError:
+            continue
+        if old:
+            store.ex("UPDATE floors SET deploy_steps=? WHERE id=?",
+                     (json.dumps(PLATFORM_DEPLOY["steps"], indent=2), f["id"]))
 
 
 def parse_deploy_steps(raw):
